@@ -44,7 +44,7 @@ impl Panel {
         match result {
             Ok(task) => {
                 self.task = Some(task);
-                self.message = if mode == "Check" { "Memeriksa rilis. Jika RustCord diperbarui, installer NeuralCord akan disiapkan..." } else { "Menyiapkan dan memverifikasi installer..." }.into();
+                self.message = if mode == "Check" { "Memeriksa rilis NeuralCord..." } else { "Menyiapkan dan memverifikasi installer..." }.into();
             }
             Err(e) => self.message = e.to_string(),
         }

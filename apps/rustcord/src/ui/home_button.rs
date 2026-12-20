@@ -104,14 +104,14 @@ fn logo_px(pixels_per_point: f32, scale: f32) -> u32 {
 /// Paint the Home tile at `rest` (as laid out; the Dock's transform, if any,
 /// is applied around this), drawn `scale` times its size, `hot` while
 /// hovered or selected.
-pub fn paint(ui: &Ui, t: &Theme, rest: Rect, scale: f32, hot: bool) {
+pub fn paint(ui: &Ui, t: &Theme, rest: Rect, _scale: f32, hot: bool) {
     super::fill_squircle(ui.painter(), rest, TILE.fill(t, hot));
     if let Some(edge) = TILE.edge(t, hot) {
         ui.painter().add(egui::Shape::closed_line(super::squircle(rest.shrink(0.5)), egui::Stroke::new(1.0_f32, edge)));
     }
-    let Some(tex) = logo(ui.ctx(), logo_px(ui.ctx().pixels_per_point(), scale)) else { return };
-    let r = ui.painter().round_rect_to_pixels(Rect::from_center_size(rest.center(), egui::vec2(LOGO_SIZE, LOGO_SIZE)));
-    ui.painter().image(tex.id(), r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+    egui::Image::new(super::badges::rustcord_icon())
+        .rounding(8.0)
+        .paint_at(ui, rest.shrink(2.0));
 }
 
 #[cfg(test)]

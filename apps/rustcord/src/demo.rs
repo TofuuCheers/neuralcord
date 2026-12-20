@@ -99,7 +99,7 @@ fn user(id: u64) -> Value {
 
 fn profile(user_id: u64, guild: Option<u64>) -> Value {
     let (bio, pronouns, accent) = match user_id {
-        ME => ("Trying out **RustCord** 🦀", "they/them", 0x5865F2),
+        ME => ("Trying out **NeuralCord** 🦀", "they/them", 0x5865F2),
         FERRIS => ("Rust's unofficial mascot. I like `cargo`, crabs and *memory safety*.", "it/its", 0xE8590C),
         CLIPPY => ("It looks like you're reading my bio. Would you like help with that? 📎", "he/him", 0xFEE75C),
         CORRO => ("unsafe { be_spiky() }", "they/them", 0xEB459E),
@@ -150,7 +150,7 @@ fn member_roles(author: u64, guild: u64) -> Vec<String> {
 /// Starting reactions on some scripted messages.
 fn reactions_for(text: &str) -> Value {
     let r = |emoji: &str, count: u32, me: bool| json!({ "count": count, "me": me, "emoji": { "id": null, "name": emoji } });
-    if text.starts_with("Welcome to **RustCord**") {
+    if text.starts_with("Welcome to **NeuralCord**") {
         json!([r("🦀", 5, false), r("👍", 2, true)])
     } else if text.starts_with("Markdown works") {
         json!([r("🔥", 3, false)])
@@ -333,7 +333,7 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
             "rich" => (String::new(), json!([{
                 "type": "rich", "color": 0x57F287, "url": "https://www.rust-lang.org",
                 "author": { "name": "Ferris the Crab", "url": "https://rustacean.net", "icon_url": cdn(0), "proxy_icon_url": cdn(0) },
-                "title": "Release notes: **RustCord** embeds",
+                "title": "Release notes: **NeuralCord** embeds",
                 "description": "A description with *markdown*, `code`, a [masked link](https://example.com), a mention <@1001> and a channel <#12>.\n> and a quote\n- a list item",
                 "fields": [
                     { "name": "Inline one", "value": "first of three", "inline": true },
@@ -952,11 +952,11 @@ fn corro_game() -> Value {
 fn script(channel: u64) -> &'static [(u64, &'static str)] {
     match channel {
         C_GENERAL => &[
-            (FERRIS, "Welcome to **RustCord** 🦀 a native Discord client written in Rust. No Electron, no web runtime."),
+            (FERRIS, "Welcome to **NeuralCord** 🦀 a native Discord client written in Rust. No Electron, no web runtime."),
             (CLIPPY, "It looks like you're trying to chat. Would you like help with that?"),
-            (CORRO, "**Rencord** is RustCord's built-in mod system, RustCord's own take on Vencord. Open ⚙️ → *Rencord Plugins* to toggle things."),
+            (CORRO, "**Rencord** is NeuralCord's built-in mod system, NeuralCord's own take on Vencord. Open ⚙️ → *Rencord Plugins* to toggle things."),
             (FERRIS, "Markdown works: *italics*, __underline__, ~~strike~~, `inline code`, ||spoilers (click me)|| and [masked links](https://www.rust-lang.org)."),
-            (CLIPPY, "```rust\nfn main() {\n    println!(\"Hello from RustCord!\");\n}\n```"),
+            (CLIPPY, "```rust\nfn main() {\n    println!(\"Hello from NeuralCord!\");\n}\n```"),
             (CORRO, "> quotes render too\n- and so do\n- bullet lists\n-# and subtext"),
             (FERRIS, "Try sending a link like https://example.com/page?id=42&utm_source=newsletter&fbclid=IwAR0abc and **ClearURLs** strips the trackers before it's sent."),
             (CLIPPY, "Keep watching this channel: people here edit and delete messages a lot. **MessageLogger** keeps them visible 👀"),
@@ -971,11 +971,11 @@ fn script(channel: u64) -> &'static [(u64, &'static str)] {
         C_RENCORD => &[
             (CORRO, "# Writing a Rencord plugin"),
             (CORRO, "Implement the `Plugin` trait. Hooks: `before_send`, `before_edit`, `message_create`, `message_update`, `message_delete`, `typing`, `message_actions`."),
-            (FERRIS, "Settings are declarative (`SettingDef::bool`, `::text`, `::select`) and RustCord renders the UI for you, like Vencord's `definePluginSettings`."),
+            (FERRIS, "Settings are declarative (`SettingDef::bool`, `::text`, `::select`) and NeuralCord renders the UI for you, like Vencord's `definePluginSettings`."),
             (CLIPPY, "A plugin that panics gets disabled instead of crashing the client."),
             (BLOCKED, "have you considered a garbage collector"),
             (BLOCKED, "it would make all of this so much simpler"),
-            (FERRIS, "[[fwd]] Welcome to **RustCord** 🦀 a native Discord client written in Rust."),
+            (FERRIS, "[[fwd]] Welcome to **NeuralCord** 🦀 a native Discord client written in Rust."),
         ],
         C_LINKS => &[
             (FERRIS, "https://www.rust-lang.org"),
@@ -1043,7 +1043,7 @@ fn script(channel: u64) -> &'static [(u64, &'static str)] {
         ],
         C_THEMES => &[
             (CLIPPY, "Themes: ⚙ → **Themes**, then paste a Vencord/BetterDiscord theme URL."),
-            (CLIPPY, "RustCord can't run CSS, but it translates the theme's color variables (`--background-primary`, `--text-normal`, `--brand-experiment`, …) into native colors."),
+            (CLIPPY, "NeuralCord can't run CSS, but it translates the theme's color variables (`--background-primary`, `--text-normal`, `--brand-experiment`, …) into native colors."),
             (FERRIS, "QuickCSS works the same way: `:root { --brand-experiment: #e8590c; }`"),
         ],
         DM_FERRIS => &[
@@ -1307,7 +1307,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
     let state = Arc::new(DemoState::default());
     let client = reqwest::Client::new();
     let mut started = false;
-    // "Show that I use RustCord", as the pretend registry last heard it.
+    // "Show that I use NeuralCord", as the pretend registry last heard it.
     let mut registry_share = true;
 
     while let Some(cmd) = rx.recv().await {
@@ -1496,6 +1496,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::FetchTheme(url) => spawn_theme_fetch(client.clone(), url, em.clone()),
             Command::FetchThemeImports { quick, generation, css } => crate::backend::spawn_theme_imports(client.clone(), quick, generation, css, em.clone()),
             Command::FetchWallpaper { url, backdrop, view } => crate::backend::spawn_wallpaper_fetch(client.clone(), url, backdrop, view, em.clone()),
+            Command::FetchSpotifyPage(src) => crate::backend::spawn_spotify_page(client.clone(), src, em.clone()),
             Command::FetchTextPreview(url) => {
                 // The demo's text attachments: a Rust file and some Markdown.
                 let text = if url.ends_with(".md") { DEMO_NOTES } else { DEMO_SOURCE };
@@ -1627,11 +1628,39 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     dispatch(&em, "SOUNDBOARD_SOUNDS", guild_sounds(guild));
                 }
             }
-            Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::VoiceMoved(_) | Command::VoiceSelfState { .. } | Command::VoiceSuppress(_) | Command::Camera(_) | Command::SpotifyPoll { .. } | Command::VoiceUserVolume { .. } | Command::VoiceBitrate(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(_) | Command::DetectedGame(_) | Command::FetchDetectables(_) | Command::PresenceSettings(_) => {}
+            Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::VoiceMoved(_) | Command::VoiceSelfState { .. } | Command::VoiceSuppress(_) | Command::Camera(_) | Command::SpotifyPoll { .. } | Command::SoundCloud { .. } | Command::VoiceUserVolume { .. } | Command::VoiceBitrate(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(_) | Command::DetectedGame(_) | Command::FetchDetectables(_) | Command::PresenceSettings(_) => {}
             Command::VoiceState { .. } => em.emit(Event::Error("Voice needs a real account (this is the demo).".into())),
             // Who reacted (the reaction tooltip).
             Command::Api { tag, .. } if tag.starts_with("remove-attachment:") => {
                 em.emit(Event::Api { tag, result: Ok(json!({})) });
+            }
+            // Rencord Bot's /remind: its suggestions come back by the gateway a
+            // moment later, as Discord sends them; running it posts the bot's answer.
+            Command::Api { tag, path, body: Some(body), .. } if path == "/interactions" => {
+                em.emit(Event::Api { tag, result: Ok(Value::Null) });
+                let (em, ids, state) = (em.clone(), ids.clone(), state.clone());
+                tokio::spawn(async move {
+                    let options = body["data"]["options"].as_array().cloned().unwrap_or_default();
+                    if body["type"] == 4 {
+                        sleep(Duration::from_millis(250)).await;
+                        let typed = options.iter().find(|o| o["focused"] == true).and_then(|o| o["value"].as_str()).unwrap_or_default().to_lowercase();
+                        let choices: Vec<Value> = ["Stretch", "Drink water", "Check the oven", "Push the branch", "Feed the crab", "Reply to Ferris"]
+                            .iter()
+                            .filter(|s| s.to_lowercase().contains(&typed))
+                            .map(|s| json!({ "name": s, "value": s.to_lowercase() }))
+                            .collect();
+                        dispatch(&em, "APPLICATION_COMMAND_AUTOCOMPLETE_RESPONSE", json!({ "nonce": body["nonce"], "choices": choices }));
+                        return;
+                    }
+                    sleep(Duration::from_millis(600)).await;
+                    let channel = body["channel_id"].as_str().and_then(|c| c.parse().ok()).unwrap_or(C_GENERAL);
+                    let said: Vec<String> = options.iter().map(|o| format!("{}: {}", o["name"].as_str().unwrap_or_default(), o["value"])).collect();
+                    let mut v = message(ids.next(), channel, BOT, &format!("\u{23F0} Reminder set ({})", said.join(", ")));
+                    v["type"] = json!(20);
+                    v["interaction_metadata"] = json!({ "type": 2, "name": body["data"]["name"], "user": user(ME) });
+                    state.remember(&v);
+                    dispatch(&em, "MESSAGE_CREATE", v);
+                });
             }
             // "@game": a few games whose names hold the words.
             Command::Api { tag, path, .. } if path.starts_with("/games/autocomplete?") => {
@@ -1933,6 +1962,20 @@ fn demo_command_index() -> Value {
             cmd("1500000000000000102", 3, "Quote", ""),
             cmd("1500000000000000103", 3, "Translate", ""),
             cmd("1500000000000000104", 2, "Profile", ""),
+            json!({
+                "id": "1500000000000000105", "application_id": app, "version": "1", "type": 1,
+                "name": "remind", "description": "Set a reminder",
+                "options": [
+                    { "type": 3, "name": "what", "description": "What to remind you of", "required": true, "autocomplete": true },
+                    { "type": 4, "name": "minutes", "description": "How long to wait", "required": true, "min_value": 1, "max_value": 1440 },
+                    { "type": 3, "name": "repeat", "description": "How often", "choices": [
+                        { "name": "Never", "value": "never" }, { "name": "Every day", "value": "daily" }, { "name": "Every week", "value": "weekly" },
+                    ] },
+                    { "type": 6, "name": "for", "description": "Who to remind" },
+                    { "type": 5, "name": "loud", "description": "Ping when it's time" },
+                    { "type": 11, "name": "image", "description": "A picture to show" },
+                ],
+            }),
         ],
     })
 }

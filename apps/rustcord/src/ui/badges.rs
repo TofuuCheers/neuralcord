@@ -7,7 +7,7 @@
 use crate::app::RustCord;
 use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use discord::model::Id;
-use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Key, Margin, Order, Rect, RichText, Rounding, ScrollArea, Sense, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Key, Margin, Order, Rect, RichText, Rounding, Sense, Stroke, Ui};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -410,13 +410,13 @@ pub fn rustcord_tier(joined: u64, now: u64) -> &'static str {
 }
 
 /// The RustCord badge as a Discord badge, for Discord's hover card:
-/// "RustCord", its tier, "User since 12/2/26".
+/// "NeuralCord", its tier, "User since 12/2/26".
 fn rustcord_badge(m: &crate::registry::Membership, now: u64) -> BadgeInfo {
     let tier = rustcord_tier(m.joined, now).to_string();
     let since = crate::dates::local(m.joined as i64).map(|d| crate::dates::format(&d, crate::dates::Format::Date)).unwrap_or_default();
     BadgeInfo {
         id: RUSTCORD_BADGE,
-        name: "RustCord".into(),
+        name: "Client community".into(),
         info_label: crate::i18n::trf("User since {since}", &[("since", &since)]),
         big_icon: Some(RUSTCORD_ICON_URI.into()),
         owned: true,
@@ -427,7 +427,7 @@ fn rustcord_badge(m: &crate::registry::Membership, now: u64) -> BadgeInfo {
 }
 
 /// The RustCord badge's hover card: Discord's ([`tooltip_above`]), and a
-/// green "Using RustCord right now" while they are.
+/// green "Active in the client community" while they are.
 pub fn rustcord_tooltip_above(ui: &Ui, anchor: Rect, t: &Theme, m: &crate::registry::Membership) {
     // (The card reads its art by address.)
     ui.ctx().include_bytes(RUSTCORD_ICON_URI, RUSTCORD_ICON);
@@ -436,7 +436,7 @@ pub fn rustcord_tooltip_above(ui: &Ui, anchor: Rect, t: &Theme, m: &crate::regis
         tooltip(ui, t, &b);
         if m.online {
             ui.add_space(4.0);
-            line(ui, crate::i18n::tr("Using RustCord right now"), crate::style::medium(14.0), Color32::from_rgb(0x43, 0xa2, 0x5a), 18.0);
+            line(ui, crate::i18n::tr("Active in the client community"), crate::style::medium(14.0), Color32::from_rgb(0x43, 0xa2, 0x5a), 18.0);
         }
     });
 }
@@ -625,7 +625,7 @@ impl RustCord {
                 let inner = Rect::from_min_max(pos2(right.left() + 24.0, right.top()), pos2(right.right() - 24.0, right.bottom()));
                 let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)));
                 rui.set_clip_rect(right.shrink(1.0));
-                ScrollArea::vertical().id_salt("badge_details").auto_shrink([false, false]).show(&mut rui, |ui| {
+                crate::ui::scroll::vertical().id_salt("badge_details").auto_shrink([false, false]).show(&mut rui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     ui.add_space(16.0 + 24.0);
                     let row = |ui: &mut Ui, h: f32| ui.allocate_exact_size(vec2(right.width(), h), Sense::hover()).0;

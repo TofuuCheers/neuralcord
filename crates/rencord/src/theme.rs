@@ -243,7 +243,7 @@ fn layout_warnings(vars: &HashMap<String, String>, warnings: &mut Vec<String>) {
         .collect();
     found.sort();
     for (name, value) in found {
-        warnings.push(format!("{name}: \"{}\" is layout, which RustCord draws its own way", value.trim()));
+        warnings.push(format!("{name}: \"{}\" is layout, which NeuralCord draws its own way", value.trim()));
     }
 }
 

@@ -20,7 +20,7 @@ impl RustCord {
     /// Game detection, each frame: started or stopped with the experiment
     /// (never in the demo), and what its thread found.
     pub fn games_tick(&mut self) {
-        let on = self.prefs.experiments.game_detection && !self.demo;
+        let on = crate::games::Games::enabled(self.prefs.experiments.game_detection, self.demo);
         if on != self.games.on {
             if on {
                 self.games.start(&self.ctx);
@@ -38,6 +38,14 @@ impl RustCord {
         }
         if polled.playing {
             self.sync_detected_game();
+        }
+        // Discord's "Automatically enable Streamer Mode if OBS or XSplit are
+        // running": on when one starts, off when the last one quits.
+        if let Some(running) = polled.streamer_tools.filter(|_| self.prefs.streamer_auto) {
+            if self.prefs.streamer_mode != running {
+                self.prefs.streamer_mode = running;
+                self.save_prefs();
+            }
         }
     }
 

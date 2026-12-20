@@ -1,7 +1,7 @@
 target/
-bin/
 obj/
 .env
 *.pfx
 *.p12
 *.exe
+

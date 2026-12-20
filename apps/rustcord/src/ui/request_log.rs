@@ -10,7 +10,7 @@ use super::button::{Button, Look, Size};
 use crate::app::RustCord;
 use crate::style::{bold_font, medium, overlay, Theme};
 use discord::reqlog::{self, Entry, Kind};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Order, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Order, Rect, RichText, Sense, Stroke, TextEdit, Ui};
 use std::time::Duration;
 
 const GREEN: Color32 = Color32::from_rgb(0x23, 0xa5, 0x5a);
@@ -134,7 +134,7 @@ impl RustCord {
                 (minute.api, "to Discord's API", t.header_primary),
                 (minute.media, "pictures & media", t.header_primary),
                 (minute.limited, "rate limited (429)", if minute.limited > 0 { Color32::from_rgb(0xf2, 0x3f, 0x43) } else { t.header_primary }),
-                (minute.held, "held back by RustCord", t.header_primary),
+                (minute.held, "held back by NeuralCord", t.header_primary),
             ]
             .into_iter()
             .enumerate()
@@ -230,11 +230,11 @@ impl RustCord {
                 .collect();
             if rows.is_empty() {
                 ui.add_space(12.0);
-                let empty = crate::i18n::tr(if log.is_empty() { "Nothing yet: requests show here as RustCord sends them." } else { "No requests match." });
+                let empty = crate::i18n::tr(if log.is_empty() { "Nothing yet: requests show here as NeuralCord sends them." } else { "No requests match." });
                 ui.label(RichText::new(empty).size(14.0).color(t.text_muted));
                 return;
             }
-            ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW, rows.len(), |ui, range| {
+            crate::ui::scroll::vertical().auto_shrink([false, false]).show_rows(ui, ROW, rows.len(), |ui, range| {
                 for e in &rows[range] {
                     let (r, resp) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);

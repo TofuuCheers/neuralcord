@@ -350,18 +350,22 @@ impl RustCord {
         }
         let own = self.golive_ui.own_stage;
         let Some(user) = (if own { self.store.me_id() } else { self.camera.focused }) else { return area };
-        let strip = 118.0_f32.min(area.height() * 0.24);
-        let stage = egui::Rect::from_min_max(area.min, egui::pos2(area.right(), area.bottom() - strip - 12.0));
-        let strip_rect = egui::Rect::from_min_max(egui::pos2(area.left(), area.bottom() - strip), area.max);
+        let (stage, strip_rect, button) = self.call_member_strip(area);
+        if !stage.is_positive() {
+            self.member_strip_button(ui, button);
+            return strip_rect;
+        }
         let ctx = ui.ctx().clone();
         let picture = if own { self.own_stream_texture(&ctx) } else { self.camera_picture(&ctx, user) };
         let Some(tex) = picture else {
             if own {
                 // Live, but no picture yet: the stage stays, black.
                 ui.painter().rect_filled(stage, 12.0, Color32::BLACK);
+                self.member_strip_button(ui, button);
                 return strip_rect;
             }
             if self.person_stage(ui, stage, user) {
+                self.member_strip_button(ui, button);
                 return strip_rect;
             }
             // They left the call.
@@ -378,7 +382,7 @@ impl RustCord {
         let name = self
             .store
             .nick_in(gid, self.current_channel, user)
-            .or_else(|| self.store.users.get(&user).or(self.store.me.as_ref().filter(|m| m.id == user)).map(|u| u.display_name().to_string()))
+            .or_else(|| self.store.users.get(&user).or(self.store.me.as_ref().filter(|m| m.id == user)).map(|u| crate::streamer::name(u).into_owned()))
             .unwrap_or_default();
         let g = p.layout_no_wrap(name, crate::style::bold_font(12.5), Color32::WHITE);
         let label = egui::Rect::from_min_size(egui::pos2(stage.left() + 8.0, stage.bottom() - 30.0), vec2(g.size().x + 16.0, 22.0));
@@ -391,6 +395,7 @@ impl RustCord {
             let at = resp.interact_pointer_pos().unwrap_or(stage.center());
             self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::User(user, channel), egui::Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
+        self.member_strip_button(ui, button);
         strip_rect
     }
 

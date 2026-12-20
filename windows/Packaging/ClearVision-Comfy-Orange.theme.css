@@ -1,0 +1,26 @@
+/* ClearVision V7 by ClearVision Team. Comfy Orange palette adapted for NeuralCord. */
+:root {
+  --background-primary: #2d2521;
+  --background-secondary: #251e1b;
+  --background-secondary-alt: #29221e;
+  --background-tertiary: #1c1816;
+  --background-floating: #38302a;
+  --background-modifier-hover: #43362d;
+  --background-modifier-selected: #574031;
+  --background-message-hover: #352c26;
+  --background-mentioned: #51392a;
+  --channeltextarea-background: #3b3029;
+  --text-normal: #f0e5d9;
+  --text-muted: #c8b7a6;
+  --header-primary: #fff1e1;
+  --header-secondary: #e1cfbc;
+  --interactive-normal: #dfc5ae;
+  --interactive-hover: #f5d6b6;
+  --interactive-active: #fff2df;
+  --interactive-muted: #b6a08c;
+  --text-link: #f3aa72;
+  --brand-experiment: #ac582d;
+  --status-danger: #ed9a90;
+  --font-primary: "gg sans", "Helvetica Neue", Arial, sans-serif;
+  --font-code: Consolas, monospace;
+}

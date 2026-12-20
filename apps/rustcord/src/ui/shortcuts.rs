@@ -140,7 +140,7 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             all("Open User Settings", &[&[K::Mod, K::Text(",")]]),
             all("Zoom in or out", &[&[K::Mod, K::Text("+")], &[K::Mod, K::Text("-")]]),
             all("Reset zoom", &[&[K::Mod, K::Text("0")]]),
-            all("Reload RustCord", &[&[K::Mod, K::Text("R")]]),
+            all("Reload NeuralCord", &[&[K::Mod, K::Text("R")]]),
             all("Close a window or menu", &[&[K::Esc]]),
             mac("Close the window", &[&[K::Mod, K::Text("W")]]),
         ],
@@ -875,7 +875,7 @@ impl RustCord {
                 // Fixed, not "what's left": an area's first frame is laid out
                 // in egui's small default size, which would otherwise stick.
                 let list_h = body.1.min(max_h - header_h).max(120.0);
-                egui::ScrollArea::vertical()
+                crate::ui::scroll::vertical()
                     .id_salt("keyboard_combos_scroll")
                     .min_scrolled_height(list_h)
                     .max_height(list_h)

@@ -1,0 +1,26 @@
+/* ClearVision V7 by ClearVision Team. Comfy Aqua palette adapted for NeuralCord. */
+:root {
+  --background-primary: #172b38;
+  --background-secondary: #132532;
+  --background-secondary-alt: #192f3c;
+  --background-tertiary: #0e1e29;
+  --background-floating: #213b49;
+  --background-modifier-hover: #234453;
+  --background-modifier-selected: #2a5060;
+  --background-message-hover: #1c3341;
+  --background-mentioned: #294c57;
+  --channeltextarea-background: #233d4a;
+  --text-normal: #dcecf2;
+  --text-muted: #a6c1cd;
+  --header-primary: #eefaff;
+  --header-secondary: #c8e1eb;
+  --interactive-normal: #bcd7e1;
+  --interactive-hover: #d7edf3;
+  --interactive-active: #f0fcff;
+  --interactive-muted: #92afbd;
+  --text-link: #89dfeb;
+  --brand-experiment: #287789;
+  --status-danger: #f0a5a5;
+  --font-primary: "gg sans", "Helvetica Neue", Arial, sans-serif;
+  --font-code: Consolas, monospace;
+}

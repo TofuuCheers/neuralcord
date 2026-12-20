@@ -17,7 +17,7 @@ use crate::dates::Clock;
 use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, CollapsingHeader, Color32, FontId, Frame, Grid, Key, Layout, Margin, Order, Rect, RichText,
-    ScrollArea, Sense, Slider, Stroke, TextEdit, Ui,
+    Sense, Slider, Stroke, TextEdit, Ui,
 };
 use discord::model::Id;
 use discord::settings_proto::Leaf;
@@ -390,7 +390,7 @@ enum Locked {
 fn locked_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, why: Locked) {
     let why_text = crate::i18n::tr(match why {
         Locked::Web => "Change on discord.com",
-        Locked::Soon => "Not in RustCord yet",
+        Locked::Soon => "Not in NeuralCord yet",
         Locked::Always => "Always on",
     });
     let side_w = ui.painter().layout_no_wrap(why_text.to_string(), FontId::proportional(13.0), t.text_muted).size().x + 24.0;
@@ -747,11 +747,12 @@ impl RustCord {
 
     /// Settings RustCord follows itself (animated emoji…).
     pub fn apply_discord_settings(&mut self) {
-        super::ANIMATE_EMOJI.store(self.discord_setting("animate_emoji", true), std::sync::atomic::Ordering::Relaxed);
+        let fast = self.prefs.high_performance;
+        super::ANIMATE_EMOJI.store(self.discord_setting("animate_emoji", true) && !fast, std::sync::atomic::Ordering::Relaxed);
         // Sticker animations: kept for the next launch too (see LocalPrefs).
         if let Some(n) = self.sticker_animation() {
             let n = n.min(2) as u8;
-            super::STICKER_ANIM.store(n, std::sync::atomic::Ordering::Relaxed);
+            super::STICKER_ANIM.store(crate::features::sticker_animation(n, fast), std::sync::atomic::Ordering::Relaxed);
             if self.prefs.animate_stickers != n {
                 self.prefs.animate_stickers = n;
                 self.save_prefs();
@@ -918,7 +919,7 @@ impl RustCord {
             let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(nav).layout(Layout::top_down(Align::Min)));
             let mut logout = false;
             let games_on = self.prefs.experiments.game_detection;
-            ScrollArea::vertical().id_salt("settings_side").auto_shrink([false, false]).show(&mut sui, |ui| {
+            crate::ui::scroll::vertical().id_salt("settings_side").auto_shrink([false, false]).show(&mut sui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(8.0);
                 let mut first = true;
@@ -1005,7 +1006,7 @@ impl RustCord {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    ui.label(RichText::new(concat!("RustCord ", env!("CARGO_PKG_VERSION"))).size(12.0).color(t.text_muted));
+                    ui.label(RichText::new(format!("NeuralCord {}", crate::personal_update::VERSION.trim())).size(12.0).color(t.text_muted));
                 });
                 ui.add_space(16.0);
             });
@@ -1036,7 +1037,7 @@ impl RustCord {
             ui.data_mut(|d| d.insert_temp(tops_id(), Vec::<f32>::new()));
             let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)));
             // (Account Standing's page scrolls on its own, from the top.)
-            ScrollArea::vertical().id_salt(("settings_content", self.settings_tab as u8, standing)).auto_shrink([false, false]).show(&mut cui, |ui| {
+            crate::ui::scroll::vertical().id_salt(("settings_content", self.settings_tab as u8, standing)).auto_shrink([false, false]).show(&mut cui, |ui| {
                 let col = 696.0_f32.min(content.width() - 56.0);
                 let pad = ((content.width() - 12.0 - col) / 2.0).max(16.0);
                 ui.horizontal_top(|ui| {
@@ -1046,6 +1047,7 @@ impl RustCord {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.add_space(if content.height() < 520.0 { 24.0 } else { 64.0 });
                         match self.settings_tab {
+                            tab if self.streamer_covers(tab) => self.streamer_page(ui, &t),
                             SettingsTab::Account if standing => self.standing_page(ui, &t),
                             SettingsTab::Account => self.account_tab(ui, &t),
                             SettingsTab::Profiles => self.profiles_tab(ui, &t),
@@ -1158,9 +1160,9 @@ impl RustCord {
             self.api_get_once("us:sessions", "/auth/sessions");
         }
         let reveal_id = egui::Id::new("settings_reveal");
-        // Streamer Mode: your email and phone stay hidden, with no way to show them.
-        let streaming = self.prefs.streaming_hides(|p| p.streamer_hide_personal);
-        let reveal = !streaming && ui.data(|d| d.get_temp::<bool>(reveal_id).unwrap_or(false));
+        // (While Streamer Mode hides personal information the whole page is
+        // covered, as Discord's is: see `streamer_covers`.)
+        let reveal = ui.data(|d| d.get_temp::<bool>(reveal_id).unwrap_or(false));
         section(ui, t, 0, "Account Info");
         // Discord's settings rows: the label on the left; on the right the
         // value (16 px medium, "Reveal" 4 px after it), then 16 px to a 40 px
@@ -1174,7 +1176,7 @@ impl RustCord {
             if !button.is_empty() {
                 right += Button::secondary(button).measure(ui) + 16.0;
             }
-            if reveal_toggle && !streaming {
+            if reveal_toggle {
                 right += measure(crate::i18n::tr(if reveal { "Hide" } else { "Reveal" })) + 4.0;
             }
             let label_w = ui.available_width() - right - 16.0;
@@ -1196,10 +1198,8 @@ impl RustCord {
                         clicked = secondary_button(ui, t, button).clicked();
                         ui.add_space(12.0);
                     }
-                    if reveal_toggle && !streaming {
-                        if ui.add(egui::Label::new(RichText::new(crate::i18n::tr(if reveal { "Hide" } else { "Reveal" })).font(crate::style::medium(16.0)).color(t.text_link)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            ui.data_mut(|d| d.insert_temp(reveal_id, !reveal));
-                        }
+                    if reveal_toggle && ui.add(egui::Label::new(RichText::new(crate::i18n::tr(if reveal { "Hide" } else { "Reveal" })).font(crate::style::medium(16.0)).color(t.text_link)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        ui.data_mut(|d| d.insert_temp(reveal_id, !reveal));
                     }
                     ui.label(RichText::new(value).font(crate::style::medium(16.0)).color(t.text_normal));
                 });
@@ -1302,7 +1302,7 @@ impl RustCord {
                 }
             }
             if current.is_none() {
-                note(ui, t, "One of these is this RustCord: logging it out signs you out here.");
+                note(ui, t, "One of these is this NeuralCord: logging it out signs you out here.");
             }
             // (Discord's "Some older devices may not be shown here" note.)
             note(ui, t, if mfa { "Some older devices may not be shown here." } else { "Some older devices may not be shown here. To log them out, please change your password." });
@@ -1393,7 +1393,7 @@ impl RustCord {
             // The ways RustCord can answer (a security key or a texted code needs discord.com).
             let methods: Vec<String> = mfa["methods"].as_array().into_iter().flatten().filter_map(|m| m["type"].as_str()).filter(|k| matches!(*k, "totp" | "password" | "backup")).map(String::from).collect();
             if methods.is_empty() {
-                self.account_edit.error = Some(crate::i18n::tr("Discord wants a security key or a texted code for this, which RustCord can't do: make this change on discord.com.").into());
+                self.account_edit.error = Some(crate::i18n::tr("Discord wants a security key or a texted code for this, which NeuralCord can't do: make this change on discord.com.").into());
                 return;
             }
             self.account_edit.mfa_kind = methods[0].clone();
@@ -1568,7 +1568,7 @@ impl RustCord {
                             }
                         });
                         ui.add_space(6.0);
-                        ui.label(RichText::new(crate::i18n::tr("Changing your password logs your other devices out. RustCord stays signed in.")).size(13.0).color(t.text_muted));
+                        ui.label(RichText::new(crate::i18n::tr("Changing your password logs your other devices out. NeuralCord stays signed in.")).size(13.0).color(t.text_muted));
                     }
                     5 => {
                         ui.add(egui::Label::new(RichText::new(crate::i18n::tr("Log out every other device? Discord will ask you to verify it's you.")).size(14.0).color(t.text_normal)).wrap());
@@ -1674,11 +1674,11 @@ impl RustCord {
         // RustCord's own: the registry behind the RustCord badge.
         subheading(ui, t, "NeuralCord");
         let desc = if crate::registry::url().is_some() {
-            "Shows other RustCord users a RustCord badge on your profile, with how long you've used RustCord and whether you're on it now (not while you're Invisible), and shows you theirs. While on, RustCord tells RustCord's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, RustCord doesn't contact it at all."
+            "Shows other NeuralCord users a NeuralCord badge on your profile, with how long you've used NeuralCord and whether you're on it now (not while you're Invisible), and shows you theirs. While on, NeuralCord tells NeuralCord's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, NeuralCord doesn't contact it at all."
         } else {
-            "Shows other RustCord users a RustCord badge on your profile, with how long you've used RustCord and whether you're on it now. Badges are off in this build."
+            "Shows other NeuralCord users a NeuralCord badge on your profile, with how long you've used NeuralCord and whether you're on it now. Badges are off in this build."
         };
-        if let Some(v) = toggle_row(ui, t, "Show that I use RustCord", desc, self.prefs.share_rustcord) {
+        if let Some(v) = toggle_row(ui, t, "Show that I use NeuralCord", desc, self.prefs.share_rustcord) {
             self.prefs.share_rustcord = v;
             self.save_prefs();
             self.start_registry(true);
@@ -1785,7 +1785,7 @@ impl RustCord {
             .values()
             .filter(|r| r.kind == 2)
             .map(|r| match &r.user {
-                Some(u) => (r.id, u.display_name().to_string(), u.username.clone(), Some(u.avatar_or_default(64))),
+                Some(u) => (r.id, crate::streamer::name(u).into_owned(), crate::streamer::username(u).into_owned(), Some(u.avatar_or_default(64))),
                 None => (r.id, r.id.to_string(), String::new(), None),
             })
             .collect();
@@ -1821,7 +1821,7 @@ impl RustCord {
             .values()
             .filter(|r| r.user_ignored && r.kind != 2)
             .map(|r| match &r.user {
-                Some(u) => (u.display_name().to_string(), u.username.clone(), Some(u.avatar_or_default(64))),
+                Some(u) => (crate::streamer::name(u).into_owned(), crate::streamer::username(u).into_owned(), Some(u.avatar_or_default(64))),
                 None => (r.id.to_string(), String::new(), None),
             })
             .collect();
@@ -1849,7 +1849,7 @@ impl RustCord {
     fn notifications_tab(&mut self, ui: &mut Ui, t: &Theme) {
         let ready = self.settings_ready(ui, t);
         section(ui, t, 0, "Overview");
-        if let Some(v) = toggle_row(ui, t, "Enable Desktop Notifications", "A Windows notification for direct messages and mentions while you're not looking at them. If you're looking for per-channel or per-server notifications, right-click the desired server icon and select Notification Settings.", self.prefs.desktop_notifications) {
+        if let Some(v) = toggle_row(ui, t, "Enable Desktop Notifications", "A desktop notification for direct messages and mentions while you're not looking at them. If you're looking for per-channel or per-server notifications, right-click the desired server icon and select Notification Settings.", self.prefs.desktop_notifications) {
             self.prefs.desktop_notifications = v;
             self.save_prefs();
             if v {
@@ -2409,7 +2409,7 @@ impl RustCord {
         let ready = matches!(self.api_results.get("us:settings"), Some(Ok(_)));
         section(ui, t, 0, "Theme");
         let current = if self.rencord.theme.base.is_empty() { "dark".to_string() } else { self.rencord.theme.base.clone() };
-        if let Some(v) = toggle_row(ui, t, "Same as Device Theme", "Match Windows' light or dark mode: the Light theme in light mode, your dark theme otherwise.", self.prefs.theme_follow_device) {
+        if let Some(v) = toggle_row(ui, t, "Same as Device Theme", if cfg!(target_os = "linux") { "Use desktop settings." } else { "Match Windows' light or dark mode: the Light theme in light mode, your dark theme otherwise." }, self.prefs.theme_follow_device) {
             self.prefs.theme_follow_device = v;
             if v && current != "light" {
                 self.prefs.theme_dark = current.clone();
@@ -2461,7 +2461,7 @@ impl RustCord {
         }
         // Discord's Nitro colour themes.
         subheading(ui, t, "Colour Themes");
-        note(ui, t, "Tints all of RustCord with one of Discord's gradients. The first one follows the theme you picked in Discord.");
+        note(ui, t, "Tints all of NeuralCord with one of Discord's gradients. The first one follows the theme you picked in Discord.");
         let choice = self.prefs.theme_color.clone();
         let account: Option<crate::style::Gradient> = match self.client_theme.preset.and_then(crate::style::gradient_preset) {
             Some(p) => Some(p.gradient()),
@@ -2511,7 +2511,7 @@ impl RustCord {
             self.save_prefs();
         }
         subheading(ui, t, "Zoom Level");
-        note(ui, t, "Make everything in RustCord bigger or smaller.");
+        note(ui, t, "Make everything in NeuralCord bigger or smaller.");
         let mut zoom = ui.ctx().zoom_factor() * 100.0;
         let r = ui.add(Slider::new(&mut zoom, 50.0..=200.0).clamping(egui::SliderClamping::Edits).step_by(10.0).suffix("%"));
         if r.drag_stopped() || (r.changed() && !r.dragged()) {
@@ -2520,13 +2520,13 @@ impl RustCord {
             self.save_prefs();
         }
         ui.add_space(12.0);
-        note(ui, t, "Custom themes and QuickCSS are under RustCord → Themes.");
+        note(ui, t, "Custom themes and QuickCSS are under NeuralCord → Themes.");
         if related(ui, t, "accessibility", "Accessibility", "Change saturation of colours, enable high-contrast mode and more") {
             self.go_settings(SettingsTab::Accessibility);
         }
 
         section(ui, t, 1, "UI Themes");
-        note(ui, t, "Changes the look and feel of all of RustCord. Your colour theme stays as it is.");
+        note(ui, t, "Changes the look and feel of all of NeuralCord. Your colour theme stays as it is.");
         let no_glass = self.see_through_unavailable();
         let glass = super::ui_theme::GlassSettings { transparency: &mut self.prefs.glass_transparency, unfocused: &mut self.prefs.glass_unfocused, unavailable: no_glass };
         let picked = super::ui_theme::picker(ui, t, self.prefs.ui_theme, glass);
@@ -2548,7 +2548,7 @@ impl RustCord {
         }
 
         section(ui, t, 2, "App Icon");
-        note(ui, t, "RustCord has one app icon.");
+        note(ui, t, "NeuralCord has one app icon.");
 
         section(ui, t, 3, "Messages");
         subheading(ui, t, "Show images, videos and lolcats...");
@@ -2598,7 +2598,14 @@ impl RustCord {
         if ready {
             self.discord_toggle(ui, t, "convert_emoticons", "Automatically convert emoticons in your messages to emojis", "For example, when you type :) Discord will convert it to 🙂", false, true);
         }
-        if let Some(v) = toggle_row(ui, t, "Spellcheck", "Underline misspelled words as you type; right-click one for corrections. Uses your Windows dictionaries.", self.prefs.spellcheck) {
+        let spell_note = if cfg!(target_os = "linux") {
+            "Underline misspelled words as you type; right-click one for corrections. Uses your system's Hunspell dictionaries."
+        } else if cfg!(target_os = "macos") {
+            "Underline misspelled words as you type; right-click one for corrections. Uses your Mac's dictionaries."
+        } else {
+            "Underline misspelled words as you type; right-click one for corrections. Uses your Windows dictionaries."
+        };
+        if let Some(v) = toggle_row(ui, t, "Spellcheck", spell_note, self.prefs.spellcheck) {
             self.prefs.spellcheck = v;
             self.save_prefs();
         }
@@ -2635,10 +2642,18 @@ impl RustCord {
             self.prefs.streamer_mode = v;
             changed = true;
         }
+        // (Only while Detect Running Games is on: that is when RustCord
+        // looks at the programs running.)
+        if self.prefs.experiments.game_detection {
+            if let Some(v) = toggle_row(ui, t, "Automatically enable Streamer Mode if OBS or XSplit are running", "", self.prefs.streamer_auto) {
+                self.prefs.streamer_auto = v;
+                changed = true;
+            }
+        }
         subheading(ui, t, "If Streamer Mode is enabled...");
         let p = &mut self.prefs;
         for (title, desc, value) in [
-            ("Hide my personal information, such as email, connected accounts and notes", "Your email and phone number in Settings stay masked and your connected accounts aren't listed.", &mut p.streamer_hide_personal),
+            ("Hide my personal information, such as email, connected accounts and notes", "Usernames are cut to their first letter, bios, notes and connected accounts are hidden, and Settings covers the pages with your account details.", &mut p.streamer_hide_personal),
             ("Disable all sound effects", "", &mut p.streamer_no_sounds),
             ("Disable notifications", "", &mut p.streamer_no_notifications),
         ] {
@@ -2667,7 +2682,7 @@ impl RustCord {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
         ui.painter().rect(rect, 8.0, t.input_bg, Stroke::new(1.0_f32, t.border_subtle));
         if ui.is_rect_visible(rect) {
-            const SAMPLE: &str = "Typing in RustCord can look like this!";
+            const SAMPLE: &str = "Typing in NeuralCord can look like this!";
             let sample = crate::i18n::tr(SAMPLE);
             let now = ui.input(|i| i.time);
             let motion = super::animating();
@@ -2791,7 +2806,7 @@ impl RustCord {
             self.save_prefs();
             self.apply_theme();
         }
-        if let Some(v) = toggle_row(ui, t, "Sync contrast settings", "Follow Windows' contrast themes (Settings → Accessibility → Contrast themes).", self.prefs.contrast_sync) {
+        if let Some(v) = toggle_row(ui, t, "Sync contrast settings", if cfg!(target_os = "linux") { "Use desktop settings." } else { "Follow Windows' contrast themes (Settings → Accessibility → Contrast themes)." }, self.prefs.contrast_sync) {
             self.prefs.contrast_sync = v;
             self.save_prefs();
             self.apply_theme();
@@ -2826,7 +2841,7 @@ impl RustCord {
             self.prefs.reduced_motion = v;
             self.save_prefs();
         }
-        if let Some(v) = toggle_row(ui, t, "Sync with computer setting", "Follow Windows' \"Animation effects\" switch (Settings → Accessibility → Visual effects).", self.prefs.reduced_motion_sync) {
+        if let Some(v) = toggle_row(ui, t, "Sync with computer setting", if cfg!(target_os = "linux") { "Use desktop settings." } else { "Follow Windows' \"Animation effects\" switch (Settings → Accessibility → Visual effects)." }, self.prefs.reduced_motion_sync) {
             self.prefs.reduced_motion_sync = v;
             self.save_prefs();
         }
@@ -2851,7 +2866,7 @@ impl RustCord {
             self.save_prefs();
         }
         if ready {
-            self.discord_toggle(ui, t, "gif_auto_play", "Play GIFs when RustCord is focused", "", false, true);
+            self.discord_toggle(ui, t, "gif_auto_play", "Play GIFs when NeuralCord is focused", "", false, true);
             self.discord_toggle(ui, t, "animate_emoji", "Play animated emojis", "", false, true);
             subheading(ui, t, "Play sticker animations");
             let st = self.sticker_animation().unwrap_or(0);
@@ -2898,12 +2913,12 @@ impl RustCord {
     fn startup_rows(&mut self, ui: &mut Ui, t: &Theme) {
         let Some(exe) = crate::updater::installed_exe() else { return };
         let opens = crate::autostart::opens_at_login(exe);
-        if let Some(v) = toggle_row(ui, t, "Automatically open RustCord when your computer starts up", "", opens) {
+        if let Some(v) = toggle_row(ui, t, "Automatically open NeuralCord when your computer starts up", "", opens) {
             crate::autostart::set(exe, v, self.prefs.start_minimized);
         }
         // As in Discord: only with the switch above on, and off while it's off.
         let minimized = opens && self.prefs.start_minimized;
-        let picked = ui.add_enabled_ui(opens, |ui| toggle_row(ui, t, "Start RustCord minimized", "Start RustCord in the background, out of your way.", minimized)).inner;
+        let picked = ui.add_enabled_ui(opens, |ui| toggle_row(ui, t, "Start NeuralCord minimized", "Start NeuralCord in the background, out of your way.", minimized)).inner;
         if let Some(v) = picked {
             self.prefs.start_minimized = v;
             self.save_prefs();
@@ -2919,15 +2934,15 @@ impl RustCord {
             #[cfg(windows)]
             self.startup_rows(ui, t);
             if self.tray_available() {
-                if let Some(v) = toggle_row(ui, t, "Minimize RustCord to System Tray", "Clicking X minimizes RustCord instead of closing it completely.", self.prefs.minimize_to_tray) {
+                if let Some(v) = toggle_row(ui, t, "Minimize NeuralCord to System Tray", "Clicking X minimizes NeuralCord instead of closing it completely.", self.prefs.minimize_to_tray) {
                     self.prefs.minimize_to_tray = v;
                     self.save_prefs();
                 }
             } else {
-                note(ui, t, "Clicking X closes RustCord: this desktop doesn't show notification-area icons.");
+                note(ui, t, "Clicking X closes NeuralCord: this desktop doesn't show notification-area icons.");
             }
             if cfg!(windows) {
-                if let Some(v) = toggle_row(ui, t, "Use Windows' Title Bar", "Show Windows' own title bar and window frame instead of RustCord's. Some older graphics drivers draw RustCord's out of place (a black bar at the top, clicks landing below the pointer); RustCord switches by itself when it sees that.", self.native_frame) {
+                if let Some(v) = toggle_row(ui, t, "Use Windows' Title Bar", "Show Windows' own title bar and window frame instead of NeuralCord's. Some older graphics drivers draw NeuralCord's out of place (a black bar at the top, clicks landing below the pointer); NeuralCord switches by itself when it sees that.", self.native_frame) {
                     self.set_windows_title_bar(ui.ctx(), v);
                 }
             }
@@ -2941,14 +2956,15 @@ impl RustCord {
         self.ptt_shortcut_row(ui, t);
         #[cfg(windows)]
         {
-            self.toggle_keybind_row(ui, t, crate::hotkey::Toggle::Mute);
-            self.toggle_keybind_row(ui, t, crate::hotkey::Toggle::Deafen);
+            for which in crate::hotkey::Toggle::ALL {
+                self.toggle_keybind_row(ui, t, which);
+            }
             note(ui, t, "These shortcuts work in any app.");
         }
 
         section(ui, t, general + 1, "Default Keybinds");
         use super::shortcuts::{group_note, groups, hint, key_text, COMBOS_TOGGLE, MAC};
-        note(ui, t, &crate::i18n::trf("RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.", &[("keys", &hint(COMBOS_TOGGLE, MAC))]));
+        note(ui, t, &crate::i18n::trf("NeuralCord's built-in keyboard shortcuts. {keys} shows them anywhere.", &[("keys", &hint(COMBOS_TOGGLE, MAC))]));
         for (name, list) in groups(MAC) {
             subheading(ui, t, name);
             if let Some(n) = group_note(name) {
@@ -2976,7 +2992,7 @@ impl RustCord {
 
     fn language_tab(&mut self, ui: &mut Ui, t: &Theme) {
         section(ui, t, 0, "Select a Language");
-        note(ui, t, "Choose the language Discord uses for your account, in its official apps and emails. RustCord's own menus and settings follow it too.");
+        note(ui, t, "Choose the language Discord uses for your account, in its official apps and emails. NeuralCord's own menus and settings follow it too.");
         if self.settings_ready(ui, t) {
             let current = self.setting_value("locale").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "en-US".into());
             let (flag, label) = LOCALES.iter().find(|(k, ..)| *k == current).map_or(("", current.as_str()), |(_, f, l)| (*f, *l));
@@ -3028,6 +3044,11 @@ impl RustCord {
             note(ui, t, &crate::i18n::trf("Rich Presence now: {names}", &[("names", &names.join(", "))]));
         }
         self.sync_rpc_presence();
+        // (RustCord's own: the system tells which song a browser plays.)
+        if let Some(on) = toggle_row(ui, t, "Share what I play on SoundCloud", "Shows the song you play on SoundCloud in your browser as \"Listening to SoundCloud\", like Spotify's. To find its cover and page, NeuralCord asks SoundCloud about the track (its title and artist).", self.prefs.soundcloud_status) {
+            self.prefs.soundcloud_status = on;
+            self.save_prefs();
+        }
         self.proto_toggle(ui, t, &[7, 25], "Share when I come online", "Allow friends to receive a push notification when you come online.", false, true, true);
         self.proto_toggle(ui, t, &[7, 26], "Share when I start streaming", "Allow members that you interact with the most to get a notification when you start streaming in small servers.", false, true, true);
 
@@ -3152,7 +3173,7 @@ impl RustCord {
     fn plugins_tab(&mut self, ui: &mut Ui, t: &Theme) {
         heading(ui, t, "JOMOKPLUGIN");
         ui.label(
-            RichText::new(crate::i18n::tr("RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name."))
+            RichText::new(crate::i18n::tr("NeuralCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name."))
                 .color(t.text_muted),
         );
         ui.add_space(12.0);
@@ -3216,7 +3237,9 @@ impl RustCord {
                     ui.colored_label(t.danger, c);
                 }
                 let by = crate::i18n::trf("by {authors}", &[("authors", &e.meta.authors.join(" & "))]);
-                ui.label(plugin_search::marked(t, &by, &words, false, FontId::proportional(11.5), t.text_muted, f32::INFINITY));
+                ui.push_id(e.meta.id, |ui| ui.collapsing("Kredit plugin", |ui| {
+                    ui.label(plugin_search::marked(t, &by, &words, false, FontId::proportional(11.5), t.text_muted, f32::INFINITY));
+                }));
                 if !e.settings.defs().is_empty() {
                     let open = if reveal && hit.place == plugin_search::Place::Setting { self.plugin_search.open_for_search(ui.ctx(), i) } else { None };
                     let header = CollapsingHeader::new(RichText::new(crate::i18n::tr("Settings")).color(t.header_secondary))
@@ -3249,6 +3272,7 @@ impl RustCord {
         for (i, key, value) in changes {
             self.rencord.set_setting(i, key, value);
         }
+        external_plugins(ui, t, &mut self.rencord.external);
     }
 
     fn themes_tab(&mut self, ui: &mut Ui, t: &Theme) {
@@ -3280,8 +3304,8 @@ impl RustCord {
         divider(ui, t);
         ui.label(
             RichText::new(crate::i18n::tr(
-                "RustCord uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), \
-                 the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: RustCord draws its own.",
+                "NeuralCord uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), \
+                 the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: NeuralCord draws its own.",
             ))
             .color(t.text_muted),
         );
@@ -3367,7 +3391,7 @@ impl RustCord {
         let themes = extra.local.take().unwrap_or_else(crate::theme_files::list);
 
         subheading(ui, t, "Local Themes");
-        note(ui, t, "Put theme files (.css) in RustCord's themes folder, or drop them onto this page.");
+        note(ui, t, "Put theme files (.css) in NeuralCord's themes folder, or drop them onto this page.");
         let mut added = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -3440,7 +3464,7 @@ impl RustCord {
         ui.add_space(16.0);
         subheading(ui, t, "Wallpaper");
         let status = match (&self.theme_extra.wallpaper_texture, &self.theme_extra.wallpaper_error) {
-            (Some(_), _) => crate::i18n::tr("The theme's wallpaper is shown behind RustCord.").to_string(),
+            (Some(_), _) => crate::i18n::tr("The theme's wallpaper is shown behind NeuralCord.").to_string(),
             (None, Some(e)) => crate::i18n::trf("Couldn't load the theme's wallpaper: {e}", &[("e", e)]),
             (None, None) => crate::i18n::tr("Loading the theme's wallpaper…").to_string(),
         };
@@ -3453,7 +3477,7 @@ impl RustCord {
             if done {
                 self.save_prefs();
             }
-            note(ui, t, "How much of the wallpaper shows through RustCord's panels.");
+            note(ui, t, "How much of the wallpaper shows through NeuralCord's panels.");
         }
     }
 }
@@ -3498,7 +3522,7 @@ impl RustCord {
             note(ui, t, "Cameras on macOS are experimental. Turn them on in Settings → Experimental → Cameras on macOS.");
         }
         let options: Vec<&str> = names.iter().map(String::as_str).collect();
-        if let Some(i) = choice_row(ui, t, "camera_device", "Camera", "The camera RustCord turns on in a call (the camera button in the call's controls).", &options, current) {
+        if let Some(i) = choice_row(ui, t, "camera_device", "Camera", "The camera NeuralCord turns on in a call (the camera button in the call's controls).", &options, current) {
             if let Some(d) = devices.get(i) {
                 self.voice_ui.prefs.camera_device = Some(d.id.clone());
                 self.voice_ui.prefs.camera_device_name = Some(d.name.clone());
@@ -3592,7 +3616,7 @@ impl RustCord {
             }
         }
         if self.voice_ui.prefs.push_to_talk && self.voice_ui.prefs.ptt_key == 0 {
-            note(ui, t, "Until a shortcut is set, RustCord keeps sending while you speak.");
+            note(ui, t, "Until a shortcut is set, NeuralCord keeps sending while you speak.");
         }
         ui.add_space(8.0);
     }
@@ -3603,7 +3627,7 @@ impl RustCord {
         self.settings_open && self.ctx.data(|d| d.get_temp::<crate::hotkey::Toggle>(egui::Id::new(TOGGLE_RECORDING)).is_some())
     }
 
-    /// Custom Keybinds' Toggle Mute or Toggle Deafen (Windows): a combination,
+    /// One of Custom Keybinds' toggles (Windows): a combination,
     /// recorded like the overlay's lock shortcut (a key on its own would toggle
     /// whenever it's typed), or a mouse button, and watched while it is set
     /// (`hotkey.rs`).
@@ -3616,6 +3640,8 @@ impl RustCord {
         let title = match which {
             Toggle::Mute => "Toggle Mute",
             Toggle::Deafen => "Toggle Deafen",
+            Toggle::ScreenShare => "Toggle Screen Share",
+            Toggle::StreamerMode => "Toggle Streamer Mode",
         };
         let mut set: Option<Option<(u32, u32)>> = None;
         ui.horizontal(|ui| {
@@ -3646,18 +3672,21 @@ impl RustCord {
                 }
             });
         });
+        // Discord's descriptions, under the two that need one.
+        match which {
+            Toggle::ScreenShare => note(ui, t, "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if NeuralCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games)."),
+            Toggle::StreamerMode => note(ui, t, "Toggle to enable/disable Streamer Mode."),
+            Toggle::Mute | Toggle::Deafen => {}
+        }
         if recording {
             note(ui, t, "Hold Shift, Ctrl or Alt and press a key, or press an F key or a side mouse button.");
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
-            let other = match which {
-                Toggle::Mute => Toggle::Deafen,
-                Toggle::Deafen => Toggle::Mute,
-            };
             if ui.input(|i| i.key_pressed(Key::Escape)) {
                 ui.data_mut(|d| d.remove::<Toggle>(rec_id));
             } else if let Some(c) = crate::hotkey::toggle_combo_pressed().filter(|(key, _)| *key != 0x1b) {
-                // (The other toggle's shortcut can't be both.)
-                if self.voice_ui.prefs.toggle_key(other) != Some(c) {
+                // (Another toggle's shortcut can't be this one's too, nor one
+                // that a press of it would also set off.)
+                if Toggle::ALL.into_iter().filter(|o| *o != which).all(|o| self.voice_ui.prefs.toggle_key(o).is_none_or(|other| !crate::hotkey::combos_overlap(other, c))) {
                     set = Some(Some(c));
                     ui.data_mut(|d| d.remove::<Toggle>(rec_id));
                 }
@@ -3679,7 +3708,7 @@ impl RustCord {
             ui,
             t,
             "Enable in-game overlay",
-            "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of RustCord's own: nothing is added to the game.",
+            "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of NeuralCord's own: nothing is added to the game.",
             self.voice_ui.prefs.game_overlay,
         ) {
             self.voice_ui.prefs.game_overlay = v;
@@ -3767,7 +3796,7 @@ impl RustCord {
         } else if self.overlay.shortcut_taken {
             note(ui, t, "Another app is already using this shortcut.");
         } else {
-            note(ui, t, "While the overlay is on screen, RustCord takes this shortcut from other apps.");
+            note(ui, t, "While the overlay is on screen, NeuralCord takes this shortcut from other apps.");
         }
     }
 
@@ -3850,8 +3879,8 @@ impl RustCord {
         match self.voice_ui.mic_test.as_ref().and_then(|m| m.error()) {
             Some(e) => ui.label(RichText::new(e).size(13.0).color(t.danger)),
             // (With automatic sensitivity, speech decides what is sent, not the level.)
-            None if auto => ui.label(RichText::new(crate::i18n::tr("Say something: RustCord plays your voice back the way others hear it.")).size(13.0).color(t.text_muted)),
-            None => ui.label(RichText::new(crate::i18n::tr("Say something: RustCord plays your voice back the way others hear it. The bright part of the meter is what gets sent.")).size(13.0).color(t.text_muted)),
+            None if auto => ui.label(RichText::new(crate::i18n::tr("Say something: NeuralCord plays your voice back the way others hear it.")).size(13.0).color(t.text_muted)),
+            None => ui.label(RichText::new(crate::i18n::tr("Say something: NeuralCord plays your voice back the way others hear it. The bright part of the meter is what gets sent.")).size(13.0).color(t.text_muted)),
         };
 
         ui.add_space(18.0);
@@ -3922,7 +3951,7 @@ impl RustCord {
         }
         subheading(ui, t, "Input Mode");
         let ptt = self.voice_ui.prefs.push_to_talk;
-        let activity = if auto { "RustCord sends while it hears you speak." } else { "RustCord sends while you speak, above the Input Sensitivity level." };
+        let activity = if auto { "NeuralCord sends while it hears you speak." } else { "NeuralCord sends while you speak, above the Input Sensitivity level." };
         for (on, title, desc) in [
             (false, "Voice Activity", activity),
             (true, "Push to Talk", "Your microphone is sent only while you hold the shortcut, in any app."),
@@ -3952,7 +3981,7 @@ impl RustCord {
             ui,
             t,
             "Fix Frozen Fullscreen Games",
-            "On some PCs, Windows can't capture a game in exclusive fullscreen, and your stream freezes. RustCord then makes the game's window one pixel taller while you stream it, so Windows can capture it. This can cost the game a little performance.",
+            "On some PCs, Windows can't capture a game in exclusive fullscreen, and your stream freezes. NeuralCord then makes the game's window one pixel taller while you stream it, so Windows can capture it. This can cost the game a little performance.",
             self.voice_ui.prefs.fullscreen_fix,
         ) {
             self.voice_ui.prefs.fullscreen_fix = on;
@@ -4033,7 +4062,7 @@ impl RustCord {
             self.voice_ui.prefs.video_hardware_acceleration = v;
             self.voice_ui.changed();
         }
-        if let Some(v) = toggle_row(ui, t, "Debug logging", "Write more detail to RustCord's log file, for tracking down a problem.", self.prefs.debug_logging) {
+        if let Some(v) = toggle_row(ui, t, "Debug logging", "Write more detail to NeuralCord's log file, for tracking down a problem.", self.prefs.debug_logging) {
             self.prefs.debug_logging = v;
             self.save_prefs();
         }
@@ -4137,30 +4166,12 @@ impl RustCord {
             ui.add(egui::Image::new(super::badges::rustcord_icon()).fit_to_exact_size(vec2(64.0, 64.0)));
             ui.add_space(12.0);
             ui.vertical(|ui| {
-                ui.add_space(10.0);
-                ui.label(RichText::new("NeuralCord").font(bold_font(24.0)).color(t.header_primary));
-                ui.label("Edisi personal ZennRyuu | Berbasis RustCord");
-                ui.label("Required Notice: Copyright (c) 2026 VRonGitHub (https://github.com/VRonGitHub/RustCord)");
-                ui.label(RichText::new(crate::i18n::trf("Version {version}", &[("version", &crate::personal_update::VERSION.trim())])).size(14.0).color(t.text_muted));
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                // (Starring happens on GitHub: this opens RustCord's page there,
-                // with its Star button. It was the "GitHub" button.)
-                let star = secondary_button(ui, t, "Star on GitHub").on_hover_text(crate::i18n::tr("Opens RustCord's GitHub page, where you can star it."));
-                if star.clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(crate::updater::REPO_PAGE));
-                }
-                if !COMMUNITY_INVITE.is_empty() && primary_button(ui, t, "Join the RustCord community").clicked() {
-                    self.follow_invite(COMMUNITY_INVITE.to_string(), None);
-                }
+                ui.heading("NeuralCord");
+                ui.label("Klien Discord dari Neuralis");
+                ui.label(format!("Versi {}", crate::personal_update::VERSION.trim()));
             });
         });
         ui.add_space(16.0);
-        ui.label(crate::i18n::tr("A native Discord client written in Rust with egui. No Electron, no web runtime."));
-        ui.add_space(8.0);
-        ui.label(crate::i18n::tr("Kelola plugin NeuralCord lewat JOMOKPLUGIN. Sistem plugin ini berbasis Rencord dari RustCord."));
-        ui.add_space(12.0);
         ui.label(
             RichText::new(crate::i18n::tr("Unofficial and not endorsed by Discord. Third-party clients are against Discord's Terms of Service; use at your own risk.")).color(t.text_muted),
         );
@@ -4232,5 +4243,57 @@ fn plan_name(plan: &str) -> &'static str {
         "590665532894740483" => "Server Boost Monthly",
         "590665538238152709" => "Server Boost Yearly",
         _ => "Subscription",
+    }
+}
+
+/// Under the built-in plugins: WebAssembly plugins from the `plugins` folder,
+/// each off until enabled and confirmed in this session.
+fn external_plugins(ui: &mut Ui, t: &Theme, plugins: &mut rencord::wasm::External) {
+    use crate::i18n::tr;
+    let mut scan = !plugins.scanned;
+    ui.add_space(16.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tr("External plugins")).size(16.0).strong().color(t.header_primary));
+        scan |= Button::secondary("Reload").size(Size::Sm).show(ui, t).clicked();
+    });
+    if scan {
+        if let Some(dir) = crate::paths::config_dir() {
+            plugins.reload(&dir.join("plugins"));
+        }
+    }
+    ui.add_space(8.0);
+    for index in 0..plugins.entries().len() {
+        let entry = &plugins.entries()[index];
+        let mut enable = false;
+        let mut disable = false;
+        ui.push_id(&entry.id, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&entry.id).color(t.text_normal));
+                if entry.enabled() {
+                    disable = Button::secondary("Disable").size(Size::Sm).show(ui, t).clicked();
+                } else if !entry.pending {
+                    enable = Button::secondary("Enable").size(Size::Sm).show(ui, t).clicked();
+                }
+                if entry.failed {
+                    ui.label(RichText::new(tr("Plugin disabled after an error.")).color(t.danger));
+                }
+            });
+            if let Some(hash) = &entry.hash {
+                ui.add(egui::Label::new(RichText::new(hash.as_str()).monospace().size(12.0).color(t.text_muted)).wrap().selectable(true));
+            }
+            if entry.pending {
+                ui.label(RichText::new(tr("This plugin can read and change messages you send or edit, including private messages. Only enable plugins you trust.")).color(t.danger));
+                ui.horizontal_wrapped(|ui| {
+                    disable = Button::secondary("Cancel").size(Size::Sm).show(ui, t).clicked();
+                    enable = Button::critical("Confirm").size(Size::Sm).show(ui, t).clicked();
+                });
+            }
+        });
+        if disable {
+            plugins.disable(index);
+        } else if enable {
+            plugins.enable(index);
+        }
+        ui.add_space(8.0);
     }
 }
