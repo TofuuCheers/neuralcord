@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $feed=$env:AMBACROD_RELEASE_FEED
-if (!$feed) { $feed='E:\Project\AMBACROD\Rilis' }
+if (!$feed) { $feed='https://github.com/TofuuCheers/neuralcord/releases/latest/download' }
 $remote=$feed -match '^https://'
 $staging=$null
 $ownerClosed=$false
@@ -18,14 +18,10 @@ function Get-ReleaseFile($name,$destination) {
     }
 }
 try {
-    $buildProblem=$null
-    $hostSettings=Get-ItemProperty -LiteralPath 'HKCU:\Software\AMBACROD\ReleaseBuilder' -ErrorAction SilentlyContinue
-    if ($Mode -eq 'Check' -and !$env:AMBACROD_RELEASE_FEED -and $hostSettings.Enabled -eq 1) {
-        $builder='E:\Project\AMBACROD\Packaging\Siapkan-Rilis.py'
-        try {
-            $status=& $hostSettings.Python $builder
-            if ($LASTEXITCODE -ne 0) { $buildProblem="Pemeriksaan sumber pembaruan gagal. $status" }
-        } catch { $buildProblem="Pemeriksaan sumber pembaruan gagal. $($_.Exception.Message)" }
+    $installedVersionFile=Join-Path $PSScriptRoot 'package-version.txt'
+    if (Test-Path -LiteralPath $installedVersionFile) {
+        $packageVersion=[version]([IO.File]::ReadAllText($installedVersionFile).Trim())
+        if ($packageVersion -gt $Current) { $Current=$packageVersion }
     }
     $staging=Join-Path ([IO.Path]::GetTempPath()) ('AMBACROD-update-'+[guid]::NewGuid())
     [void][IO.Directory]::CreateDirectory($staging)
@@ -37,7 +33,7 @@ try {
     $rsa=[Security.Cryptography.RSA]::Create()
     $rsa.FromXmlString([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'release-public.xml')))
     if (!$rsa.VerifyData($payload,[Convert]::FromBase64String($r.signature),'SHA256',[Security.Cryptography.RSASignaturePadding]::Pkcs1)) {throw 'Tanda tangan rilis tidak valid.'}
-    if ([version]$r.version -le $Current) { if ($buildProblem) {throw $buildProblem}; Write-Output 'NeuralCord sudah memakai versi terbaru.'; exit 0 }
+    if ([version]$r.version -le $Current) { Write-Output "Paket NeuralCord $Current sudah yang terbaru."; exit 0 }
     if ($Mode -eq 'Check') { Write-Output "Versi $($r.version) tersedia."; exit 10 }
     $setup=Join-Path $staging 'AMBACROD-Setup.exe'
     Get-ReleaseFile 'AMBACROD-Setup.exe' $setup
