@@ -17,6 +17,7 @@ pub use settings::{PluginSettings, SettingDef, SettingKind, SettingValue};
 
 use discord::model::{Id, Message, OutgoingMessage};
 use serde::{Deserialize, Serialize};
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -30,6 +31,39 @@ pub struct PluginMeta {
     /// The Vencord plugin this recreates, if any.
     pub vencord_equivalent: Option<&'static str>,
     pub default_enabled: bool,
+    /// Where Settings > Plugins lists it.
+    pub category: Category,
+}
+
+/// The groups Settings > Plugins sorts plugins into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Category {
+    /// Writing, reading and keeping messages.
+    Chat,
+    /// How RustCord looks.
+    Appearance,
+    ServersAndChannels,
+    FriendsAndProfiles,
+    VoiceAndVideo,
+    /// Pictures, files, GIFs, emojis and music.
+    Media,
+    PrivacyAndSafety,
+    /// Everything else.
+    Utility,
+}
+
+impl Category {
+    /// In the order Settings shows them.
+    pub const ALL: [Category; 8] = [
+        Category::Chat,
+        Category::Appearance,
+        Category::ServersAndChannels,
+        Category::FriendsAndProfiles,
+        Category::VoiceAndVideo,
+        Category::Media,
+        Category::PrivacyAndSafety,
+        Category::Utility,
+    ];
 }
 
 /// Context handed to every hook.
@@ -61,6 +95,7 @@ pub struct MessageAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionIcon {
     Translate,
+    Mention,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,28 +104,53 @@ pub enum ActionOutcome {
     RemoveMessage,
     /// Open this address in the browser (the client opens https ones only).
     OpenUrl(String),
-    /// Translate the message's text on this PC: from a language tag ("pt")
-    /// or the one it's in (`None`), into one or RustCord's language
-    /// (`None`). It takes the text's place, or with `below` shows under it.
-    Translate { from: Option<String>, to: Option<String>, below: bool },
+    /// Insert a user mention into a draft without sending it.
+    InsertMention(Id),
+    /// Copy text to the local clipboard, only on a user action.
+    CopyText(String),
+    /// Translate the message's text on this PC, or with `online` by MyMemory
+    /// and Google: from a language tag ("pt") or the one it's in (`None`),
+    /// into one or RustCord's language (`None`). It takes the text's place, or
+    /// with `below` shows under it.
+    Translate { from: Option<String>, to: Option<String>, below: bool, online: bool },
 }
 
 /// A Rencord plugin. Every hook has a no-op default, so a plugin only
 /// implements what it needs.
-pub trait Plugin: Send {
+pub trait Plugin: Send + Any {
     fn meta(&self) -> PluginMeta;
 
     fn settings(&self) -> Vec<SettingDef> {
         Vec::new()
     }
 
+    /// Saved per-plugin state (not shown in settings), handed back on the next
+    /// start through `load_state`.
+    fn load_state(&mut self, _state: &str, _cx: &Cx) {}
+    fn save_state(&self, _cx: &Cx) -> Option<String> {
+        None
+    }
+
+    /// A setting was changed by the user (or a button setting was clicked).
+    fn setting_changed(&mut self, _cx: &Cx, _key: &str, _value: &SettingValue) {}
+
     fn start(&mut self, _cx: &Cx) {}
     fn stop(&mut self, _cx: &Cx) {}
+
+    /// Fake messages to draw in `channel`, merged into its history by the
+    /// client without touching the real store (Rencord's FakeMessage).
+    fn fake_messages(&self, _cx: &Cx, _channel: Id) -> Vec<Message> {
+        Vec::new()
+    }
 
     /// Called before a message is sent. Mutate it, or return `false` to cancel.
     fn before_send(&mut self, _cx: &Cx, _msg: &mut OutgoingMessage) -> bool {
         true
     }
+
+    /// Files are about to be uploaded: choose the names they get. (A
+    /// message's own files come with [`Plugin::before_send`].)
+    fn name_uploads(&mut self, _cx: &Cx, _uploads: &mut [discord::model::Upload]) {}
 
     /// Called before an edit is submitted. Return `false` to cancel.
     fn before_edit(&mut self, _cx: &Cx, _channel: Id, _content: &mut String) -> bool {
@@ -144,6 +204,9 @@ pub struct PluginConfig {
     pub enabled: bool,
     #[serde(default)]
     pub settings: BTreeMap<String, SettingValue>,
+    /// A plugin's own saved state (e.g. FakeMessage's fakes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -204,15 +267,19 @@ impl Rencord {
 
         let entries = plugins::builtin()
             .into_iter()
-            .map(|plugin| {
+            .map(|mut plugin| {
                 let meta = plugin.meta();
                 let saved = file.plugins.get(meta.id);
+                let settings = PluginSettings::new(
+                    plugin.settings(),
+                    saved.map(|s| s.settings.clone()).unwrap_or_default(),
+                );
+                if let Some(state) = saved.and_then(|s| s.state.as_deref()) {
+                    plugin.load_state(state, &Cx { me: None, settings: &settings });
+                }
                 Entry {
                     enabled: saved.map(|s| s.enabled).unwrap_or(meta.default_enabled),
-                    settings: PluginSettings::new(
-                        plugin.settings(),
-                        saved.map(|s| s.settings.clone()).unwrap_or_default(),
-                    ),
+                    settings,
                     plugin,
                     meta,
                     crashed: None,
@@ -235,9 +302,10 @@ impl Rencord {
                 .entries
                 .iter()
                 .map(|e| {
+                    let state = e.plugin.save_state(&Cx { me: self.me, settings: &e.settings });
                     (
                         e.meta.id.to_string(),
-                        PluginConfig { enabled: e.enabled, settings: e.settings.values().clone() },
+                        PluginConfig { enabled: e.enabled, settings: e.settings.values().clone(), state },
                     )
                 })
                 .collect(),
@@ -293,9 +361,37 @@ impl Rencord {
 
     pub fn set_setting(&mut self, index: usize, key: &str, value: SettingValue) {
         if let Some(e) = self.entries.get_mut(index) {
-            e.settings.set(key, value);
+            e.settings.set(key, value.clone());
+            let me = self.me;
+            e.guarded(me, (), |p, cx| p.setting_changed(cx, key, &value));
             self.save();
         }
+    }
+
+    /// The enabled plugin with this id, if it's of type `T`.
+    pub fn plugin_mut<T: Plugin + 'static>(&mut self, id: &str) -> Option<&mut T> {
+        let e = self.entries.iter_mut().find(|e| e.enabled && e.meta.id == id)?;
+        let any: &mut dyn Any = &mut *e.plugin;
+        any.downcast_mut::<T>()
+    }
+
+    /// Fake messages of every enabled plugin for `channel`, sorted by id.
+    pub fn fake_messages(&self, channel: Id) -> Vec<Message> {
+        let me = self.me;
+        let mut out = Vec::new();
+        for e in self.entries.iter().filter(|e| e.enabled) {
+            let cx = Cx { me, settings: &e.settings };
+            if let Ok(mut list) = catch_unwind(AssertUnwindSafe(|| e.plugin.fake_messages(&cx, channel))) {
+                out.append(&mut list);
+            }
+        }
+        out.sort_by_key(|m| m.id);
+        out
+    }
+
+    /// One fake message by id, if an enabled plugin provides it.
+    pub fn fake_message(&self, channel: Id, id: Id) -> Option<Message> {
+        self.fake_messages(channel).into_iter().find(|m| m.id == id)
     }
 
     /// Run `f` for every enabled plugin, isolating panics: a crashing plugin
@@ -316,6 +412,15 @@ impl Rencord {
             self.external.filter(false, &mut msg.content);
         }
         allowed
+    }
+
+    /// Files uploaded without a message of their own (a forum post's, a
+    /// command's or a bot form's) get their names.
+    pub fn name_uploads(&mut self, uploads: &mut [discord::model::Upload]) {
+        self.each(|p, cx| {
+            p.name_uploads(cx, uploads);
+            true
+        });
     }
 
     pub fn before_edit(&mut self, channel: Id, content: &mut String) -> bool {

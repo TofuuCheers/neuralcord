@@ -47,12 +47,77 @@ fn moved(list: &[(Id, i64)], from: usize, to: usize) -> Vec<(Id, i64)> {
 }
 
 /// [`moved`] among the roles from index `first` down: the ones above (yours
-/// and higher) keep their positions, as Discord requires.
-fn moved_below(list: &[(Id, i64)], first: usize, from: usize, to: usize) -> Vec<(Id, i64)> {
+/// and higher) keep their positions, as Discord requires, and none goes to
+/// `top` (your highest role's position) or above it, which Discord refuses
+/// with "Missing Permissions". Counted from 1 up, the roles under yours can
+/// need more places than there are below it: in a server where some share a
+/// position, as bots often leave them. Then the new order counts down from
+/// the place just under yours, and the last roles share position 1.
+fn moved_below(list: &[(Id, i64)], first: usize, from: usize, to: usize, top: i64) -> Vec<(Id, i64)> {
     if from < first {
         return Vec::new();
     }
-    moved(&list[first..], from - first, to.saturating_sub(first))
+    let below = &list[first..];
+    let moves = moved(below, from - first, to.saturating_sub(first));
+    if moves.iter().all(|&(_, p)| p < top) {
+        return moves;
+    }
+    let (from, to) = (from - first, to.saturating_sub(first).min(below.len().saturating_sub(1)));
+    let mut order = below.to_vec();
+    let role = order.remove(from);
+    order.insert(to, role);
+    order.iter().enumerate().map(|(i, &(id, old))| (id, old, (top - 1 - i as i64).max(1))).filter(|(_, old, new)| old != new).map(|(id, _, new)| (id, new)).collect()
+}
+
+/// A server's roles, highest first and without @everyone, and which of them
+/// you can move: the ones under your own highest role.
+pub(super) struct RoleOrder {
+    order: Vec<(Id, i64)>,
+    /// The highest place a role you manage can take: under your own.
+    first: usize,
+    top: i64,
+    manage: bool,
+}
+
+impl RoleOrder {
+    fn place(&self, role: Id) -> Option<usize> {
+        self.order.iter().position(|&(id, _)| id == role)
+    }
+
+    fn movable(&self, at: usize) -> bool {
+        self.manage && (self.first..self.order.len()).contains(&at)
+    }
+
+    pub(super) fn can_move(&self, role: Id) -> bool {
+        self.place(role).is_some_and(|at| self.movable(at))
+    }
+
+    fn moves(&self, from: usize, to: usize) -> Vec<(Id, i64)> {
+        moved_below(&self.order, self.first, from, to, self.top)
+    }
+
+    /// A role dragged by its row, in a list whose rows start at `start`, one
+    /// every `step`: shows where it would go, and gives the new positions
+    /// once it's dropped.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn drag(&self, ui: &Ui, t: &Theme, role: Id, name: &str, row: &Response, start: f32, step: f32) -> Option<Vec<(Id, i64)>> {
+        let from = self.place(role).filter(|&at| self.movable(at) && (row.dragged() || row.drag_stopped()))?;
+        let ctx = ui.ctx();
+        let p = ctx.pointer_latest_pos()?;
+        let to = (((p.y - start) / step).floor().max(0.0) as usize).clamp(self.first, self.order.len() - 1);
+        if row.drag_stopped() {
+            return Some(self.moves(from, to));
+        }
+        let layer = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("ss_role_drag")));
+        // (Over the rows, and only where the list shows.)
+        layer.with_clip_rect(ui.clip_rect()).hline(row.rect.x_range(), start + step * (to + usize::from(to > from)) as f32, Stroke::new(3.0_f32, t.text_link));
+        crate::ui::sidebar::drag_label(&layer, t, p, name.to_owned());
+        crate::ui::sidebar::drag_scroll(ui, p);
+        ctx.set_cursor_icon(CursorIcon::Grabbing);
+        // (Held still at the edge, the list keeps scrolling.)
+        ctx.request_repaint();
+        None
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -99,19 +164,26 @@ pub(super) fn close_role_menu(ctx: &egui::Context) {
 }
 
 impl RustCord {
+    pub(super) fn ss_role_order(&self, g: Id, roles: &[RoleRow]) -> RoleOrder {
+        let order: Vec<(Id, i64)> = roles.iter().filter(|r| r.id != g).map(|r| (r.id, r.position)).collect();
+        let top = self.store.my_top_role(g);
+        let first = order.iter().position(|&(id, p)| crate::store::RoleRank::new(p, id) < top).unwrap_or(order.len());
+        RoleOrder { order, first, top: top.0, manage: self.store.guild_perms(g) & MANAGE_ROLES != 0 }
+    }
+
     /// After the Roles list's rows: dragging one to a new place, and their menu.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn ss_role_rows_end(&self, ui: &mut Ui, t: &Theme, st: &mut Ss, acts: &mut Vec<Act>, g: Id, roles: &[RoleRow], reorder: bool, rows: Vec<(Id, Rect, Response)>) {
-        let order: Vec<(Id, i64)> = roles.iter().filter(|r| r.id != g).map(|r| (r.id, r.position)).collect();
-        let manage = self.store.guild_perms(g) & MANAGE_ROLES != 0;
-        let top = self.store.my_top_role(g);
-        // The highest place a role you manage can take: under your own.
-        let first = order.iter().position(|&(_, p)| p < top).unwrap_or(order.len());
-        let movable = |i: usize| manage && i >= first && i < order.len();
+        let places = self.ss_role_order(g, roles);
         let ctx = ui.ctx().clone();
+        // (The rows have the layout's gap between them.)
+        let (start, step) = match rows.as_slice() {
+            [first, second, ..] => (first.1.top(), second.1.top() - first.1.top()),
+            [only] => (only.1.top(), ROLE_ROW),
+            [] => (0.0, ROLE_ROW),
+        };
 
         for (id, row, resp) in &rows {
-            let Some(from) = order.iter().position(|(r, _)| r == id) else { continue };
             let more = Rect::from_center_size(pos2(row.right() - 62.0, row.center().y), vec2(30.0, 30.0));
             let on_more = resp.interact_pointer_pos().is_some_and(|p| more.contains(p));
             if resp.secondary_clicked() || (resp.clicked() && on_more) {
@@ -125,7 +197,11 @@ impl RustCord {
                 st.role_sel = Some(*id);
                 st.role_tab = TAB_DISPLAY;
             }
-            if reorder && movable(from) && ui.is_rect_visible(*row) {
+            // (A search hides rows, so places can't be told from it.)
+            if !(reorder && places.can_move(*id)) {
+                continue;
+            }
+            if ui.is_rect_visible(*row) {
                 // The drag handle: two columns of dots.
                 let color = if resp.hovered() || resp.dragged() { t.interactive_hover } else { t.text_muted };
                 for (dx, dy) in [(0.0, -5.0), (0.0, 0.0), (0.0, 5.0), (5.0, -5.0), (5.0, 0.0), (5.0, 5.0)] {
@@ -135,23 +211,14 @@ impl RustCord {
                     ctx.set_cursor_icon(CursorIcon::Grab);
                 }
             }
-            // (A search hides rows, so places can't be told from it.)
-            if !(reorder && movable(from)) || !(resp.dragged() || resp.drag_stopped()) {
-                continue;
-            }
-            let (Some(p), Some(start)) = (ctx.pointer_latest_pos(), rows.first().map(|r| r.1.top())) else { continue };
-            let to = (((p.y - start) / ROLE_ROW).floor().max(0.0) as usize).clamp(first, order.len() - 1);
-            if resp.drag_stopped() {
-                acts.push(Act::MoveRoles(moved_below(&order, first, from, to)));
-            } else {
-                let y = start + ROLE_ROW * (to + usize::from(to > from)) as f32;
-                ui.painter().hline(row.x_range(), y, Stroke::new(3.0_f32, t.text_link));
-                ctx.set_cursor_icon(CursorIcon::Grabbing);
+            let name = roles.iter().find(|r| r.id == *id).map_or("", |r| r.name.as_str());
+            if let Some(moves) = places.drag(ui, t, *id, name, resp, start, step) {
+                acts.push(Act::MoveRoles(moves));
             }
         }
 
         let Some((id, at, opened)) = ctx.data(|d| d.get_temp::<(Id, Pos2, u64)>(menu_id())) else { return };
-        let (Some(role), Some(from)) = (roles.iter().find(|r| r.id == id), order.iter().position(|(r, _)| *r == id)) else {
+        let (Some(role), Some(from)) = (roles.iter().find(|r| r.id == id), places.place(id)) else {
             close_role_menu(&ctx);
             return;
         };
@@ -166,14 +233,19 @@ impl RustCord {
                 act: RoleAct::Duplicate, danger: false, enabled: !st.busy(|p| matches!(p, super::Pending::CreateRole)),
             });
         }
-        if movable(from) {
+        // (Not offered where the roles would keep their positions: under a
+        // role in the lowest places, several share position 1.)
+        let moves = |ok: bool, to: usize| if ok { places.moves(from, to) } else { Vec::new() };
+        let up = moves(places.movable(from) && from > places.first, from.saturating_sub(1));
+        let down = moves(places.movable(from) && from + 1 < places.order.len(), from + 1);
+        if !up.is_empty() || !down.is_empty() {
             menu.push(Row::Sep);
-            if from > first {
-                menu.push(item(None, tr("Move Up"), RoleAct::Up));
-            }
-            if from + 1 < order.len() {
-                menu.push(item(None, tr("Move Down"), RoleAct::Down));
-            }
+        }
+        if !up.is_empty() {
+            menu.push(item(None, tr("Move Up"), RoleAct::Up));
+        }
+        if !down.is_empty() {
+            menu.push(item(None, tr("Move Down"), RoleAct::Down));
         }
         menu.push(Row::Sep);
         menu.push(item(None, tr("Copy Role ID"), RoleAct::CopyId));
@@ -195,8 +267,8 @@ impl RustCord {
             }
             Some(RoleAct::ViewAs) => acts.push(Act::ViewAs(id)),
             Some(RoleAct::Duplicate) => acts.push(Act::DuplicateRole(id)),
-            Some(RoleAct::Up) => acts.push(Act::MoveRoles(moved_below(&order, first, from, from - 1))),
-            Some(RoleAct::Down) => acts.push(Act::MoveRoles(moved_below(&order, first, from, from + 1))),
+            Some(RoleAct::Up) => acts.push(Act::MoveRoles(up)),
+            Some(RoleAct::Down) => acts.push(Act::MoveRoles(down)),
             Some(RoleAct::CopyId) => ctx.copy_text(id.to_string()),
             Some(RoleAct::Delete) => st.modal = Some(Modal::DeleteRole { id, name: role.name.clone() }),
             None => {}
@@ -409,9 +481,29 @@ mod tests {
 
     #[test]
     fn roles_above_yours_are_never_renumbered() {
-        // Yours is the second one; the three under it share a position.
+        let list = [(Id(9), 6), (Id(8), 5), (Id(3), 3), (Id(2), 2), (Id(1), 1)];
+        assert_eq!(moved_below(&list, 2, 4, 2, 5), vec![(Id(1), 3), (Id(3), 2), (Id(2), 1)]);
+        // The owner moves any of them.
+        assert_eq!(moved_below(&list, 0, 4, 0, i64::MAX), vec![(Id(1), 5), (Id(9), 4), (Id(8), 3), (Id(3), 2), (Id(2), 1)]);
+    }
+
+    #[test]
+    fn no_role_goes_to_your_place_when_roles_under_it_share_positions() {
+        // Yours (8) is at 3; the three under it share position 1, so counting
+        // from 1 would put the moved one at 3, yours.
         let list = [(Id(9), 5), (Id(8), 3), (Id(3), 1), (Id(2), 1), (Id(1), 1)];
-        assert_eq!(moved_below(&list, 2, 4, 2), vec![(Id(1), 3), (Id(3), 2)]);
+        let moves = moved_below(&list, 2, 4, 2, 3);
+        assert!(moves.iter().all(|&(_, p)| p < 3), "{moves:?}");
+        assert_eq!(moves, vec![(Id(1), 2)]);
+    }
+
+    #[test]
+    fn only_roles_under_yours_can_be_moved() {
+        let places = |manage| RoleOrder { order: list(), first: 2, top: 3, manage };
+        assert!(!places(true).can_move(Id(3)), "yours");
+        assert!(places(true).can_move(Id(2)) && places(true).can_move(Id(1)));
+        assert!(!places(true).can_move(Id(9)), "@everyone isn't in it");
+        assert!(!places(false).can_move(Id(1)));
     }
 
     #[test]

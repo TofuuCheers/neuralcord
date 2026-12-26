@@ -6,6 +6,27 @@ Rencord uses [wasmi](https://github.com/wasmi-labs/wasmi) (MIT or Apache-2.0)
 and [wasmparser](https://github.com/bytecodealliance/wasm-tools) (Apache-2.0
 with LLVM exceptions) to validate and interpret external plugins.
 
+## USRBG (the USRBG plugin)
+
+The USRBG plugin (`crates/rencord/src/plugins/usrbg.rs`) is an independent
+Rust implementation, ported for RustCord by MattiaPARRINELLO from the behaviour
+of Vencord's
+[USRBG plugin](https://github.com/Vendicated/Vencord/tree/main/src/plugins/usrbg)
+(GPL-3.0, Copyright (c) 2023 Vendicated and contributors; authors AutumnVN,
+katlyn, pylix and TheKodeToad) and the
+[USRBG project](https://github.com/AutumnVN/usrbg) by AutumnVN. No Vencord code
+is copied. The banner list and images are served by usrbg.is-hardly.online and
+belong to their respective users and the USRBG project.
+
+## FakeMessage (Rencord plugin)
+
+Rencord's `FakeMessage` plugin recreates the behaviour of
+[elioflex/fakeMessage](https://github.com/elioflex/fakeMessage), which is
+licensed under GPL-3.0-or-later. That licence is incompatible with
+RustCord's PolyForm Noncommercial licence, so no code was copied: the plugin
+is an independent Rust implementation written from the original's documented
+behaviour and its author is credited in the plugin's `authors`.
+
 ## Serein
 
 Parts of RustCord are adapted from [Serein](https://github.com/ViceVerse-cz/Serein)
@@ -271,22 +292,33 @@ to say which service an account is on, as Discord does.
 0.29.1 (MIT OR Apache-2.0, Copyright (c) 2018-2021 Emil Ernerfeldt; their licence texts are in
 each folder), changed so text looks as it does in Chrome and so the window costs less CPU:
 
-- eframe (`src/native/glow_integration.rs`): a frame that would look the same as the one on
-  screen is not tessellated, drawn or presented again (and the next frame waits for the
-  display's refresh), and raw mouse motion no longer wakes a frame.
+- eframe (`src/native`): a frame that would look the same as the one on screen is not
+  tessellated, drawn or presented again (and the next frame waits for the display's refresh),
+  the parts of a frame that stay as they were keep their triangles (`meshes.rs`), raw mouse
+  motion and most of the pointer's moves no longer wake a frame (`pointer.rs`), new pictures of
+  what plays are drawn without the UI's code (`App::show_pictures`), and windows are drawn with
+  Direct3D 11 on Windows (`graphics.rs`, through RustCord's own `crates/egui-d3d11`).
 - egui_glow (`src/painter.rs`, `src/shader/fragment.glsl`): the font atlas's coverage gamma
   (0.45 in the atlas, 0.40 applied in the shader), LCD subpixel text through dual-source
-  blending (GLSL 3.30), a mipmap bias for downscaled images, and a frame's meshes uploaded
-  in one buffer, without repeating texture, clip and uniform calls that change nothing.
+  blending (GLSL 3.30), a mipmap bias for downscaled images, a frame's meshes uploaded in one
+  buffer, without repeating texture, clip and uniform calls that change nothing, and textures
+  that take a video's frames as they are.
 - egui-winit (`src/lib.rs`): text typed with AltGr stays Ctrl + Alt on Windows, a paste with
-  no text on the clipboard is an empty paste off Windows, and raw mouse motion between
-  frames is added up.
+  no text on the clipboard is an empty paste off Windows, the pointer's moves between frames
+  are added up, and the system is told where the text input is only when it moved.
 - epaint (`src/text`, `src/emoji.rs`, `src/text/hinted.rs`): font sizes and glyph advances are
   not rounded to whole pixels, GPOS kerning, TrueType hinting (through skrifa), colour
   emoji glyphs, shaping for Arabic and other joining scripts (through rustybuzz) and
-  right-to-left text (through unicode-bidi); it gained the skrifa, ttf-parser, rustybuzz and
+  right-to-left text (through unicode-bidi), and images can be a video's frames
+  (`src/image.rs`); it gained the skrifa, ttf-parser, rustybuzz and
   unicode-bidi dependencies for this. rustybuzz (a Rust port of HarfBuzz) and unicode-bidi are
   MIT licensed (unicode-bidi: MIT OR Apache-2.0) and come from crates.io.
+
+## cpal
+
+`crates/vendor/cpal` is [cpal](https://github.com/RustAudio/cpal) 0.18.2 (Apache-2.0, its licence
+text is in the folder), changed so that microphone sound Windows flags as silent is silence
+(`src/host/wasapi/stream.rs`), without its examples.
 
 ## Discord's artwork and fonts
 
@@ -301,10 +333,124 @@ is granted here:
   platform icons (the logos are trademarks of their owners).
 - `apps/rustcord/assets/call/`, `keyboard-combos/`, `sensitive/` and `standing/`: Discord's
   interface icons and artwork.
-- `apps/rustcord/fonts/dns/`: Discord's display-name fonts. Most are renamed builds of fonts
-  under the SIL Open Font License 1.1 (their name tables credit the original designers);
-  `dns17-Pricedown.otf` is a commercial Typodermic font.
 
 RustCord's own logo (`apps/rustcord/assets/rustcord.*`, `icon-256.png`) is under RustCord's
 licence. Emoji images and Discord's notification sounds are not in the repository: they are
-loaded from jsDelivr and discord.com when needed.
+loaded from jsDelivr and discord.com when needed. Neither are the fonts gg sans (Discord),
+Ginto Nord (Dinamo) and Pricedown (Typodermic): RustCord downloads the files Discord's web
+client uses from discord.com when it first starts, and keeps them on the user's PC
+(`apps/rustcord/src/discord_fonts.rs`, which unpacks them with
+[wuff](https://github.com/nicoburns/wuff), MIT).
+
+## Fonts under the SIL Open Font License
+
+`apps/rustcord/fonts/hanken-grotesk/` is RustCord's built-in font: Hanken Grotesk 3.013,
+Copyright 2021 The Hanken Grotesk Project Authors (https://github.com/marcologous/hanken-grotesk),
+scaled and spaced for RustCord by the `build.py` beside it.
+
+`apps/rustcord/fonts/dns/` holds the display-name fonts, renamed builds made for Discord:
+
+| File | Copyright |
+| --- | --- |
+| `dns3-Sakura.ttf` | Copyright 2019 The Cherry Bomb Project Authors (https://github.com/satsuyako/CherryBomb) Portions Copyright 2025 Discord Inc. |
+| `dns4-Jellybean.ttf` | Copyright (c) 2007 Angel Koziupa (sudtipos@sudtipos.com), Copyright (c) 2007 Alejandro Paul (sudtipos@sudtipos.com), with Reserved Font Name "Chicle" Portions Copyright 2025 Discord Inc. |
+| `dns6-Modern.otf` | Copyright 2020 The MuseoModerno Project Authors (https://github.com/Omnibus-Type/MuseoModerno) Portions Copyright 2025 Discord Inc. |
+| `dns7-Medieval.otf` | Copyright 2023 Max Lillo Portions Copyright 2025 Discord Inc. |
+| `dns8-8Bit.ttf` | Copyright 2021 The Pixelify Sans Project Authors (https://github.com/eifetx/Pixelify-Sans) Portions Copyright 2025 Discord Inc. |
+| `dns10-Vampyre.ttf` | © 2023, Jules Durand & Collletttivo Portions Copyright 2025 Discord Inc. |
+| `dns12-Tempo.ttf` | Copyright 2017, The Mozilla Foundation Portions Copyright 2025 Discord Inc. |
+| `dns13-MonkeyBars.ttf` | Copyright 2023 The Playpen Sans Project Authors (https://github.com/TypeTogether/Playpen-Sans) Portions Copyright 2025 Discord Inc. |
+| `dns14-Mainframe.ttf` | Copyright 2018 The Orbitron Project Authors (https://github.com/theleagueof/orbitron), with Reserved Font Name: "Orbitron". Portions Copyright 2025 Discord Inc. |
+| `dns15-Headbang.ttf` | Copyright (c) 2012, Pablo Impallari (www.impallari.com/impallari@gmail.com), Copyright (c) 2012, Brenda Gallo (gbrenda1987@gmail.com), Copyright (c) 2012, Rodrigo Fuenzalida (www.rfuenzalida.com/hello@rfuenzalida.com), with Reserved Font Name 'New Rocker' Portions Copyright 2025 Discord Inc. |
+| `dns16-Journal.ttf` | Copyright (c) 2014 Indian Type Foundry (info@indiantypefoundry.com) Portions Copyright 2025 Discord Inc. |
+
+All of them are under this licence:
+
+```
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded, 
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+```

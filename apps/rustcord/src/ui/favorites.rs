@@ -15,6 +15,10 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin
 use reqwest::Method;
 use serde_json::json;
 
+/// Developer Mode in Discord's settings proto: appearance (13), field 2, a
+/// plain bool. (Field 9 is the debug section.)
+pub(super) const DEVELOPER_MODE: &[u64] = &[13, 2];
+
 /// Free accounts may keep this many favourites (categories don't count).
 pub const FREE_FAVORITES: usize = 3;
 /// With Nitro, and the most anyone may have.
@@ -172,7 +176,7 @@ impl RustCord {
 
     /// Whether the account's Developer Mode is on (Discord's own setting).
     pub(crate) fn developer_mode(&self) -> bool {
-        self.account_proto.bool(&[9, 2]).unwrap_or(false)
+        self.account_proto.bool(DEVELOPER_MODE).unwrap_or(false)
     }
 
     // ---- the channel list -------------------------------------------------
@@ -517,7 +521,7 @@ impl RustCord {
         };
         let mut channels: Vec<Id> = self.last_channel.iter().filter(|(g, _)| g.is_some_and(|g| g != FAVORITES)).map(|(_, c)| *c).filter(ok).collect();
         channels.sort_by_key(|c| std::cmp::Reverse(self.store.channels.get(c).and_then(|c| c.last_message_id).unwrap_or(*c)));
-        let dms: Vec<Id> = self.store.dm_list().into_iter().filter(ok).collect();
+        let dms: Vec<Id> = self.store.dm_list().iter().copied().filter(ok).collect();
         let mut out: Vec<Id> = Vec::new();
         let (mut a, mut b) = (channels.into_iter(), dms.into_iter());
         while out.len() < n {
@@ -999,7 +1003,7 @@ impl RustCord {
         let matches = |s: &str| s.to_lowercase().contains(&q);
         if sigil.is_none() || sigil == Some('@') {
             let mut with_dm = std::collections::HashSet::new();
-            for id in self.store.dm_list() {
+            for id in self.store.dm_list().iter().copied() {
                 let Some(c) = self.store.channels.get(&id) else { continue };
                 if c.kind == channel_kind::DM {
                     with_dm.extend(c.recipients.first().map(|u| u.id));
@@ -1026,7 +1030,7 @@ impl RustCord {
                         _ => channel_kind::is_text(kind) || channel_kind::is_voice(kind),
                     };
                     if wanted && !self.store.is_favorite(id) && matches(&name) && self.store.channels.get(&id).is_some_and(|c| self.store.can_view(c) && !channel_kind::is_thread(c.kind)) {
-                        out.push((Pick::Channel(id), name, g.guild.name.clone(), None));
+                        out.push((Pick::Channel(id), name.to_string(), g.guild.name.clone(), None));
                     }
                 }
             }

@@ -1,14 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ansi;
 mod accounts;
 mod apex;
 mod app;
 mod app_links;
+mod box_map;
 mod cache;
+mod channels;
 mod clipboard;
 mod i18n;
+mod keybinds;
+mod music_rich_presence;
 mod quest_video;
 mod registry;
+mod release_notes;
 mod rgb;
 mod rpc;
 mod rtc_regions;
@@ -26,16 +32,20 @@ mod audio;
 mod autostart;
 mod backdrop;
 mod backend;
+mod better_sessions;
 mod browser_locale;
 mod compress;
 mod dates;
 mod decompress;
 mod demo;
+mod desktop_icon;
 mod diagnostics;
+mod discord_fonts;
 mod emoji;
 mod emoji_data;
 mod features;
 mod games;
+mod live_picture;
 mod login_view;
 mod captcha_view;
 #[cfg(feature = "memprof")]
@@ -43,7 +53,6 @@ mod memprof;
 mod embed_view;
 mod video_player;
 mod net_images;
-#[cfg(windows)]
 mod overlay;
 mod lottie;
 mod palette;
@@ -51,6 +60,7 @@ mod paths;
 mod presence;
 mod shortcodes;
 mod spellcheck;
+mod hibernate;
 mod highlight;
 mod invites;
 mod hotkey;
@@ -72,7 +82,12 @@ mod personal_update;
 mod video;
 mod wallpaper_filter;
 mod window_frame;
+mod window_buttons;
 mod window_place;
+#[cfg(windows)]
+mod window_resize;
+
+const MIN_WINDOW_SIZE: [f32; 2] = [940.0, 560.0];
 
 use eframe::egui;
 
@@ -86,15 +101,19 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[global_allocator]
 static GLOBAL: memprof::Prof = memprof::Prof;
 
-/// Window / taskbar icon: the blurple "R" (the .exe gets it from rustcord.rc).
+/// Window / taskbar icon: the one picked in Settings (the .exe gets the blurple "R" from rustcord.rc).
+#[cfg(not(any(windows, target_os = "macos")))]
 fn app_icon() -> egui::IconData {
-    match image::load_from_memory(include_bytes!("../assets/icon-256.png")) {
-        Ok(img) => {
-            let rgba = img.to_rgba8();
-            egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
-        }
-        Err(_) => egui::IconData::default(),
-    }
+    features::saved_app_icon(paths::config_dir().as_deref()).icon_data()
+}
+
+// Keep the bundle's RustCord.icns in the Dock; on Windows `set_app_icon`
+// has the right sizes ready-made, where eframe takes 60 ms of every start to
+// scale one down. An empty icon tells eframe to leave it alone, while omitting
+// the icon installs eframe's default.
+#[cfg(any(windows, target_os = "macos"))]
+fn app_icon() -> egui::IconData {
+    egui::IconData::default()
 }
 
 fn main() -> eframe::Result<()> {
@@ -145,8 +164,12 @@ fn main() -> eframe::Result<()> {
     diagnostics::idle::start();
     i18n::init();
     let demo = std::env::args().any(|a| a == "--demo");
-    // The network thread and the saved login's session start now, while the
-    // window, its GPU context and the fonts are being set up.
+    if std::env::args().any(|a| a == app::OPENGL) {
+        eframe::OPENGL.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    // The graphics card, the network thread and the saved login's session
+    // start now, while the window and the fonts are being set up.
+    eframe::prepare();
     let backend = backend::Backend::spawn(demo);
     let launch = app::Launch::begin(&backend, demo);
 
@@ -155,7 +178,7 @@ fn main() -> eframe::Result<()> {
         // Linux: matches rustcord.desktop, so the dock shows RustCord's icon.
         .with_app_id("ambacrod")
         .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([940.0, 560.0])
+        .with_min_inner_size(MIN_WINDOW_SIZE)
         .with_icon(app_icon())
         // Started at sign-in with "Start RustCord minimized": shown without
         // taking the focus, on its way to the tray (see `RustCord::update`).
@@ -167,6 +190,13 @@ fn main() -> eframe::Result<()> {
     let viewport = viewport.with_decorations(cfg!(windows) && features::windows_title_bar(paths::config_dir().as_deref()));
     #[cfg(target_os = "macos")]
     let viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+    // (Windows' can turn see-through at any time, see backdrop.rs.)
+    #[cfg(not(windows))]
+    let viewport = {
+        let clear = features::window_transparency_on(paths::config_dir().as_deref());
+        backdrop::MADE_TRANSPARENT.store(clear, std::sync::atomic::Ordering::Relaxed);
+        viewport.with_transparent(clear)
+    };
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     // Dev aid: RUSTCORD_DEV_DISPLAY_HZ=200 paces frames as on a 200 Hz
     // screen, whatever screen the (test) window is on.
@@ -179,6 +209,7 @@ fn main() -> eframe::Result<()> {
         eframe::egui_glow::painter::CPU_SHAPES.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    let started = std::time::Instant::now();
     let result = eframe::run_native(
         "NeuralCord",
         options,
@@ -198,6 +229,16 @@ fn main() -> eframe::Result<()> {
     match &result {
         Ok(()) => log::info!("RustCord exited normally (window closed)"),
         Err(e) => log::error!("RustCord exited with an error: {e}"),
+    }
+    // The graphics driver was updated or restarted: a new RustCord starts with
+    // the new one. Twice in a minute, and OpenGL gets to try.
+    if matches!(result, Err(eframe::Error::GraphicsCardLost)) {
+        let again = started.elapsed() < std::time::Duration::from_secs(60);
+        let more: &[&str] = if again { &[app::OPENGL] } else { &[] };
+        match std::env::current_exe().and_then(|exe| app::start_successor(exe, more)) {
+            Ok(()) => return Ok(()),
+            Err(e) => log::error!("couldn't start again: {e}"),
+        }
     }
     result
 }

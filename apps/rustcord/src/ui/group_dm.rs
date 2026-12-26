@@ -162,7 +162,7 @@ impl RustCord {
                 if owner == Some(user.id) {
                     let crown = Rect::from_min_size(pos2(x + 4.0, y - 7.0), vec2(14.0, 14.0));
                     painter.text(crown.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), CROWN);
-                    if ui.rect_contains_pointer(crown) {
+                    if eframe::pointer_over(ui, crown) {
                         resp.clone().on_hover_text(crate::i18n::tr("Group Owner"));
                     }
                 }
@@ -197,7 +197,7 @@ impl RustCord {
             ui.add_space(super::USER_PANEL_SPACE / 2.0);
         });
         if let Some((user, at)) = open {
-            self.open_profile(user, None, at - vec2(352.0, 0.0));
+            self.open_profile(user, None, self.beside_member_list(at));
         }
         if invite {
             self.open_group_invite(ch);

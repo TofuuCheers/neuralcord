@@ -49,7 +49,7 @@ impl ApiError {
 #[derive(Clone)]
 pub struct Http {
     /// Talks to discord.com with the web client's headers, over the
-    /// browser's TLS handshake and HTTP/2 settings.
+    /// browser's TLS handshake (see [`discord_client`]).
     client: wreq::Client,
     /// Plain client for everything else (CDN downloads, themes): no Discord headers.
     plain: reqwest::Client,
@@ -232,10 +232,12 @@ pub fn url_encode(s: &str) -> String {
         .collect()
 }
 
-/// The clip format RustCord asks the GIF picker for. Discord web asks for
-/// `webm` (its Linux app for `tinywebp`); RustCord decodes MP4 with Windows'
-/// own decoder and has no WebM (VP9) decoder.
+// Only Windows and Linux can decode MP4 clips and their poster frames.
+// The image decoder handles GIFs on every platform.
+#[cfg(any(windows, target_os = "linux"))]
 const GIF_FORMAT: &str = "mp4";
+#[cfg(not(any(windows, target_os = "linux")))]
+const GIF_FORMAT: &str = "gif";
 
 /// The GIF picker's first page, the way Discord web asks for it when the
 /// picker opens: its categories, and in `gifs[0]` the clip on the "Trending
@@ -635,8 +637,8 @@ fn discord_headers() -> reqwest::header::HeaderMap {
     h
 }
 
-/// Log, once per run, which HTTP version Discord's API answers over (HTTP/2
-/// when the connection offered it, as a browser's does).
+/// Log, once per run, which HTTP version Discord's API answers over (HTTP/1.1
+/// on Windows and Linux, see [`discord_client`]; HTTP/2 on macOS).
 fn note_http_version(version: reqwest::Version) {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -673,8 +675,13 @@ pub(crate) fn discord_client() -> wreq::Client {
     static CLIENT: std::sync::OnceLock<wreq::Client> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            wreq::Client::builder()
-                .emulation(crate::fingerprint::browser_emulation())
+            let builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation());
+            // Since 2026-12-23 Cloudflare in front of Discord answers 403
+            // "internal network error" (code 40333) to every request over
+            // HTTP/2 from the Chrome profile, whatever its headers. The same
+            // handshake over HTTP/1.1 is served, as is Safari's over HTTP/2.
+            let builder = if cfg!(target_os = "macos") { builder } else { builder.http1_only() };
+            builder
                 .cookie_store(true)
                 // (As before: a request that is redirected isn't followed.)
                 .redirect(wreq::redirect::Policy::none())
@@ -1914,7 +1921,7 @@ mod tests {
     fn stored_attachments_include_only_supplied_metadata() {
         let mut file = Upload {
             filename: "cat.png".into(), description: None,
-            data: UploadData::Disk("original.png".into()),
+            data: UploadData::Disk("original.png".into()), anonymise: None,
         };
         assert_eq!(stored_attachment(0, &file, "cloud/key"), json!({
             "id": "0", "filename": "cat.png", "uploaded_filename": "cloud/key"
@@ -1938,7 +1945,7 @@ mod tests {
             voice: Some(VoiceMessageMeta { duration_secs: 3.48, waveform: "AAB/".into() }),
             ..Default::default()
         };
-        let file = Upload { filename: "voice-message.ogg".into(), description: None, data: UploadData::Memory(vec![1u8, 2].into()) };
+        let file = Upload { filename: "voice-message.ogg".into(), description: None, data: UploadData::Memory(vec![1u8, 2].into()), anonymise: None };
         let mut attachments = vec![stored_attachment(0, &file, "cloud/voice-message.ogg")];
         describe_voice_message(&mut attachments, msg.voice.as_ref().unwrap());
         let mut body = serde_json::to_value(&msg).unwrap();
@@ -2190,13 +2197,17 @@ mod tests {
     /// format (`webm` there).
     #[test]
     fn gif_requests_ask_like_discord_web() {
-        assert_eq!(gif_path(GifList::FirstPage, "en-US"), "/gifs/trending?locale=en-US&media_format=mp4");
-        assert_eq!(gif_path(GifList::Trending, "en-GB"), "/gifs/trending-gifs?media_format=mp4&locale=en-GB");
-        assert_eq!(gif_path(GifList::Search("hello"), "en-US"), "/gifs/search?q=hello&media_format=mp4&locale=en-US");
+        let format = match std::env::consts::OS {
+            "windows" | "linux" => "mp4",
+            _ => "gif",
+        };
+        assert_eq!(gif_path(GifList::FirstPage, "en-US"), format!("/gifs/trending?locale=en-US&media_format={format}"));
+        assert_eq!(gif_path(GifList::Trending, "en-GB"), format!("/gifs/trending-gifs?media_format={format}&locale=en-GB"));
+        assert_eq!(gif_path(GifList::Search("hello"), "en-US"), format!("/gifs/search?q=hello&media_format={format}&locale=en-US"));
         // What web put on the wire for `it's ok!*()~é`.
         let path = gif_path(GifList::Search("it's ok!*()~é"), "en-US");
         let url = reqwest::Url::parse(&format!("{API_BASE}{path}")).unwrap();
-        assert_eq!(url.query(), Some("q=it%27s%20ok!*()~%C3%A9&media_format=mp4&locale=en-US"));
+        assert_eq!(url.query().unwrap(), format!("q=it%27s%20ok!*()~%C3%A9&media_format={format}&locale=en-US"));
     }
 
     /// A file from disk goes out whole, with the length given up front

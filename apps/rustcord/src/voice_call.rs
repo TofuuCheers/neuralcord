@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 
 /// Ping samples kept for the stats graph: five minutes at the voice heartbeat's 5 s.
 const PING_HISTORY: usize = 60;
+/// How long a plugin's settings rest before your presence shows them: at most five updates in
+/// 20 seconds, as for games.
+const SETTLE: Duration = Duration::from_secs(4);
 /// What the stats graph spans.
 const GRAPH_WINDOW: Duration = Duration::from_secs(300);
 /// Discord's "connected" green (also the speaking ring).
@@ -137,6 +140,14 @@ pub struct VoiceSession {
     /// The call is running on the voice server.
     pub started: bool,
     pub connected: bool,
+    /// The connection is end-to-end encrypted; a Stage's may not be. Means something only
+    /// while `connected`.
+    pub encrypted: bool,
+    /// This call has been end-to-end encrypted, or connected to a channel that has to be.
+    /// Every later connection of it (another voice server, a rejoin, a Stage a moderator
+    /// moved you to) has to be encrypted too: talking without takes joining that Stage
+    /// yourself.
+    pub secured: bool,
     /// Discord closed the call's socket (moved or disconnected by a moderator): the
     /// gateway says which.
     pub dropped: bool,
@@ -180,13 +191,16 @@ pub fn ping_color(ms: Option<u32>) -> Color32 {
     }
 }
 
+/// Discord runs Stages without DAVE: nothing may claim otherwise.
+pub(crate) const STAGE_NOT_ENCRYPTED: &str = "Stage channels aren't end-to-end encrypted.";
+
 fn wait_for_voice_update(reason: &str) -> bool {
     reason.ends_with("disconnected this device from the call") || reason.ends_with("(4022)")
 }
 
 /// Disconnect reasons that come back identically on every attempt, so an automatic rejoin
 /// only costs time: the channel runs without DAVE end-to-end encryption (RustCord joins
-/// only encrypted calls), Discord refused the credentials, or the endpoint was unusable.
+/// only encrypted calls, Stages aside), Discord refused the credentials, or the endpoint was unusable.
 fn permanent_failure(reason: &str) -> bool {
     reason.contains("encryption was not negotiated")
         || reason.contains("encryption downgrade")
@@ -227,6 +241,107 @@ pub enum OverlayNames {
     /// Only while they speak.
     Speaking,
     Never,
+}
+
+/// The Game Overlay's widgets (Discord's overlay widget types RustCord has).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OverlayWidgetKind {
+    Voice,
+    QuickActions,
+    Notifications,
+    Chat,
+}
+
+impl OverlayWidgetKind {
+    pub const ALL: [Self; 4] = [Self::Voice, Self::QuickActions, Self::Notifications, Self::Chat];
+}
+
+/// A Game Overlay widget: turned on or off, shown in game or not, and where
+/// it is: a distance in points from the screen's nearest edges, like the
+/// anchors Discord keeps.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct OverlayWidget {
+    /// Turned on in the overlay's Widgets panel.
+    pub on: bool,
+    /// "Show window in game": on screen while the overlay is locked.
+    pub pinned: bool,
+    /// Quick Actions' "Make clickable in game".
+    pub clickable: bool,
+    /// From the left edge, or the right one when `right`.
+    pub x: f32,
+    /// From the top edge, or the bottom one when `bottom`.
+    pub y: f32,
+    pub right: bool,
+    pub bottom: bool,
+}
+
+impl Default for OverlayWidget {
+    fn default() -> Self {
+        Self { on: true, pinned: false, clickable: false, x: 24.0, y: 24.0, right: false, bottom: false }
+    }
+}
+
+/// Where the overlay's widgets are (Discord's default layout until moved).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct OverlayLayout {
+    pub voice: OverlayWidget,
+    pub quick_actions: OverlayWidget,
+    pub notifications: OverlayWidget,
+    pub chat: OverlayWidget,
+}
+
+impl Default for OverlayLayout {
+    fn default() -> Self {
+        let w = OverlayWidget::default();
+        Self {
+            voice: OverlayWidget { pinned: true, ..w },
+            quick_actions: OverlayWidget { right: true, bottom: true, ..w },
+            notifications: OverlayWidget { pinned: true, right: true, y: 120.0, ..w },
+            chat: OverlayWidget { bottom: true, ..w },
+        }
+    }
+}
+
+impl OverlayLayout {
+    pub fn get(&self, kind: OverlayWidgetKind) -> &OverlayWidget {
+        match kind {
+            OverlayWidgetKind::Voice => &self.voice,
+            OverlayWidgetKind::QuickActions => &self.quick_actions,
+            OverlayWidgetKind::Notifications => &self.notifications,
+            OverlayWidgetKind::Chat => &self.chat,
+        }
+    }
+
+    pub fn get_mut(&mut self, kind: OverlayWidgetKind) -> &mut OverlayWidget {
+        match kind {
+            OverlayWidgetKind::Voice => &mut self.voice,
+            OverlayWidgetKind::QuickActions => &mut self.quick_actions,
+            OverlayWidgetKind::Notifications => &mut self.notifications,
+            OverlayWidgetKind::Chat => &mut self.chat,
+        }
+    }
+
+    /// "Reset Default Layout": every widget back where it starts, the ones
+    /// turned off staying off.
+    pub fn reset_places(&mut self) {
+        let fresh = Self::default();
+        for kind in OverlayWidgetKind::ALL {
+            let on = self.get(kind).on;
+            *self.get_mut(kind) = OverlayWidget { on, ..*fresh.get(kind) };
+        }
+    }
+}
+
+/// A game the Game Overlay is turned off for ("Overlay: Off").
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct OverlayGame {
+    /// Its program's file name, lower case ("mygame.exe").
+    pub exe: String,
+    /// What it's called: its window's title, or its name in Registered Games.
+    pub name: String,
 }
 
 /// Voice & Video choices, saved in `<config>/voice.json` (per device, like Discord's).
@@ -313,6 +428,8 @@ pub struct VoicePrefs {
     pub camera_device_name: Option<String>,
     /// Show your picture and ask before the camera is turned on.
     pub always_preview_video: bool,
+    /// Your own camera is flipped on your screen, as in a mirror (what others see isn't).
+    pub mirror_camera: bool,
     /// "Video Hardware Acceleration": streams and cameras encoded and decoded on the GPU.
     pub video_hardware_acceleration: bool,
     /// Windows' "Fix Frozen Fullscreen Games": a shared game whose exclusive fullscreen froze
@@ -326,22 +443,37 @@ pub struct VoicePrefs {
     pub stream_fps: u32,
     /// Go Live's "Mute stream audio": share the picture without the computer's sound.
     pub mute_stream_audio: bool,
-    /// Game Overlay (Windows, `overlay.rs`): your call shown over games.
-    /// Off until it is turned on.
+    /// Game Overlay (`overlay/`): Discord's in-game overlay, shown over
+    /// games. On for new Windows installs, as in Discord's desktop app (off
+    /// elsewhere, where it's new: Discord has none there); the switch of the
+    /// voice widget it replaces (saved under the same name) carries over, so
+    /// whoever had that one off keeps the overlay off.
     pub game_overlay: bool,
     /// Only while a game is in front, not over the desktop or other apps.
     pub overlay_only_in_games: bool,
-    /// "Display Users: Only while speaking".
+    /// Voice Widget "Display Users: Only While Speaking".
     pub overlay_only_speaking: bool,
     pub overlay_names: OverlayNames,
-    /// "Avatar Size: Large Avatars" (32 px instead of 24).
+    /// Voice Widget "Avatar Size: Large" (32 px instead of 24).
     pub overlay_large_avatars: bool,
-    /// "Toggle overlay lock": a Windows virtual-key code and its modifiers
+    /// Voice Widget "Max Users Displayed" (0: Off); 8 like Discord's.
+    pub overlay_max_users: u32,
+    /// "Toggle Overlay Lock": a Windows virtual-key code and its modifiers
     /// (`overlay::MOD_*`). Shift + ` by default, like Discord's.
     pub overlay_lock_key: u32,
     pub overlay_lock_mods: u32,
-    /// Where the overlay was put (screen pixels); `None`: the top left of the main screen.
-    pub overlay_pos: Option<(i32, i32)>,
+    /// "Enable overlay clickable regions": widgets made clickable in game
+    /// (and notifications) take clicks while the overlay is locked.
+    pub overlay_clickable: bool,
+    /// Overlay notifications: "Messages" (a notice for each text message
+    /// notification) and "Welcome" (a notice when the overlay opens).
+    pub overlay_notify_messages: bool,
+    pub overlay_notify_welcome: bool,
+    /// The overlay's widgets and where they are.
+    pub overlay_widgets: OverlayLayout,
+    /// Games the overlay is turned off for (Settings > Game Overlay > Games,
+    /// or Registered Games' "Overlay: Off").
+    pub overlay_off_games: Vec<OverlayGame>,
 }
 
 impl Default for VoicePrefs {
@@ -389,26 +521,46 @@ impl Default for VoicePrefs {
             camera_device: None,
             camera_device_name: None,
             always_preview_video: false,
+            mirror_camera: false,
             video_hardware_acceleration: true,
             fullscreen_fix: true,
             stream_preset: crate::golive::PRESET_GAMING,
             stream_resolution: 720,
             stream_fps: 30,
             mute_stream_audio: false,
-            game_overlay: false,
+            game_overlay: cfg!(windows),
             overlay_only_in_games: true,
             overlay_only_speaking: false,
             overlay_names: OverlayNames::Always,
-            overlay_large_avatars: false,
+            overlay_large_avatars: true,
+            overlay_max_users: 8,
             // Shift + ` (VK_OEM_3 with MOD_SHIFT).
             overlay_lock_key: 0xc0,
             overlay_lock_mods: 4,
-            overlay_pos: None,
+            overlay_clickable: true,
+            overlay_notify_messages: true,
+            overlay_notify_welcome: true,
+            overlay_widgets: OverlayLayout::default(),
+            overlay_off_games: Vec::new(),
         }
     }
 }
 
 impl VoicePrefs {
+    /// Whether the Game Overlay shows over a game (its program's file name).
+    pub fn overlay_on_for(&self, exe: &str) -> bool {
+        !self.overlay_off_games.iter().any(|g| g.exe == exe)
+    }
+
+    /// A game's "Overlay: On / Off" button.
+    pub fn toggle_overlay_for(&mut self, exe: &str, name: &str) {
+        if self.overlay_on_for(exe) {
+            self.overlay_off_games.push(OverlayGame { exe: exe.to_string(), name: name.to_string() });
+        } else {
+            self.overlay_off_games.retain(|g| g.exe != exe);
+        }
+    }
+
     /// "Reset Voice Settings": everything back to default but your choices about
     /// particular people and sounds.
     pub fn reset(&mut self) {
@@ -431,6 +583,20 @@ impl VoicePrefs {
         self.toggle_screen_share_mods = old.toggle_screen_share_mods;
         self.toggle_streamer_mode_key = old.toggle_streamer_mode_key;
         self.toggle_streamer_mode_mods = old.toggle_streamer_mode_mods;
+        // (The Game Overlay has a settings page of its own.)
+        self.game_overlay = old.game_overlay;
+        self.overlay_only_in_games = old.overlay_only_in_games;
+        self.overlay_only_speaking = old.overlay_only_speaking;
+        self.overlay_names = old.overlay_names;
+        self.overlay_large_avatars = old.overlay_large_avatars;
+        self.overlay_max_users = old.overlay_max_users;
+        self.overlay_lock_key = old.overlay_lock_key;
+        self.overlay_lock_mods = old.overlay_lock_mods;
+        self.overlay_clickable = old.overlay_clickable;
+        self.overlay_notify_messages = old.overlay_notify_messages;
+        self.overlay_notify_welcome = old.overlay_notify_welcome;
+        self.overlay_widgets = old.overlay_widgets;
+        self.overlay_off_games = old.overlay_off_games;
     }
 
     /// A toggle keybind as (key, modifiers), `None` while not set.
@@ -455,10 +621,11 @@ impl VoicePrefs {
         }
     }
 
-    /// A toggle keybind on the Push to Talk key (with or without modifiers):
+    /// A toggle keybind on the Push to Talk key (with or without modifiers),
+    /// or with it as one of its mouse buttons:
     /// pressing it would also hold Push to Talk, so the toggle stays off.
     pub fn toggle_is_push_to_talk(&self, which: crate::hotkey::Toggle) -> bool {
-        self.push_to_talk && self.toggle_key(which).is_some_and(|(key, _)| key == self.ptt_key)
+        self.push_to_talk && self.toggle_key(which).is_some_and(|combo| crate::hotkey::combo_uses(combo, self.ptt_key))
     }
 
     /// Automatic input sensitivity is chosen (on out of the box, as in Discord's
@@ -896,6 +1063,8 @@ impl RustCord {
                 server: None,
                 started: true,
                 connected: true,
+                encrypted: !self.is_stage(channel),
+                secured: false,
                 dropped: false,
                 ping: Some(30),
                 speaking: HashSet::new(),
@@ -906,6 +1075,11 @@ impl RustCord {
                 gateway_session: None,
                 bitrate_sent: None,
             });
+            // Combine with RUSTCORD_DEV_VIEW=guild:Rust Lounge/Hangout in the demo.
+            if self.showing_call_view() && crate::diagnostics::dev_var("RUSTCORD_DEV_POPOUT").as_deref() == Ok("1") {
+                self.open_call_popout(channel);
+            }
+            self.watch_pretend_stream();
         }
         if let (Ok(kind), Some(channel), Some(me)) = (crate::diagnostics::dev_var("RUSTCORD_DEV_CALL"), self.current_channel.filter(|_| self.current_guild.is_none()), self.store.me_id()) {
             if kind != "connected" && !self.calls.contains_key(&channel) && !self.dismissed_calls.contains(&channel) {
@@ -985,7 +1159,7 @@ impl RustCord {
     /// presence ("Listening to Spotify"), like Discord's own client does for a
     /// connected Spotify account. Off with "Share your detected activities".
     pub fn spotify_tick(&mut self) {
-        if self.demo || self.conn != crate::app::ConnState::Online || self.spotify_at.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+        if self.demo || self.conn != crate::app::ConnState::Online || self.do_not_track() || self.spotify_at.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
             return;
         }
         let Some(user) = self.store.me_id() else { return };
@@ -1013,11 +1187,89 @@ impl RustCord {
         }
     }
 
+    /// MusicRichPresence (Rencord): while the plugin is on, configured and
+    /// sharing activity, the backend polls its scrobbler and puts what plays
+    /// into your presence (see `music_rich_presence`). Told when that changes
+    /// and after a new session, since a session starts with a bare presence.
+    pub fn music_presence_tick(&mut self) {
+        if self.demo {
+            return;
+        }
+        let wanted = if self.conn == crate::app::ConnState::Online && self.sharing_activity() {
+            self.rencord
+                .enabled(rencord::plugins::music_rich_presence::ID)
+                .and_then(|plugin| rencord::plugins::music_rich_presence::config(&plugin.settings))
+        } else {
+            None
+        };
+        if self.music_presence_sent.as_ref() == Some(&wanted) {
+            self.music_presence_due = None;
+            return;
+        }
+        // (Settings being typed are used once they rest, not at every letter.)
+        if let Some(config) = &wanted {
+            let now = Instant::now();
+            let due = match &self.music_presence_due {
+                Some((typed, due)) if typed == config => *due,
+                _ => now + SETTLE,
+            };
+            if due > now {
+                self.music_presence_due = Some((config.clone(), due));
+                self.ctx.request_repaint_after(due - now);
+                return;
+            }
+        }
+        self.music_presence_due = None;
+        self.music_presence_sent = Some(wanted.clone());
+        self.backend.send(Command::MusicRichPresence { config: wanted });
+    }
+
     /// Discord's "Share my activity" is on, as far as is known: not until the
     /// account's settings have arrived (READY doesn't carry them), so a game
     /// already running at start-up isn't shown while the answer is on its way.
     pub fn sharing_activity(&self) -> bool {
-        matches!(self.api_results.get("us:settings"), Some(Ok(_))) && self.discord_setting("show_current_game", true)
+        !self.do_not_track() && matches!(self.api_results.get("us:settings"), Some(Ok(_))) && self.discord_setting("show_current_game", true)
+    }
+
+    /// Rencord's DoNotTrack is on: nothing about your activity is looked up or shared.
+    pub fn do_not_track(&self) -> bool {
+        self.rencord.enabled(rencord::plugins::do_not_track::ID).is_some()
+    }
+
+    /// Let games connect for Rich Presence, as the account logged in, or stop it.
+    pub fn serve_rpc(&self) {
+        let Some(me) = &self.store.me else { return };
+        let user = if self.do_not_track() {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!({
+                "id": me.id.to_string(), "username": me.username, "discriminator": "0",
+                "global_name": me.global_name, "avatar": me.avatar, "bot": false, "flags": 0,
+                "premium_type": me.premium_type.unwrap_or(0),
+            })
+        };
+        self.backend.send(Command::RpcUser(user));
+    }
+
+    /// DoNotTrack was switched: the pipe closes and what is shown goes, or
+    /// both come back. (Game detection and the badge follow by themselves.)
+    pub fn do_not_track_tick(&mut self) {
+        let on = self.do_not_track();
+        if on == self.do_not_track_was {
+            return;
+        }
+        self.do_not_track_was = on;
+        if on {
+            self.rpc_activities.clear();
+            // (Now, whatever `sync_rpc_presence`'s limit says.)
+            self.rpc_sends.clear();
+            // HideActivities clears CustomRPC in the backend too.
+            self.custom_rpc_sent = None;
+            self.backend.send(Command::HideActivities);
+        }
+        self.serve_rpc();
+        self.sync_rpc_presence();
+        self.custom_rpc_publish();
     }
 
     /// Put the games' Rich Presence in your presence, unless "Share your detected
@@ -1062,8 +1314,42 @@ impl RustCord {
         self.backend.send(Command::RpcActivities(now));
     }
 
+    /// Build CustomRPC's activity from its settings again (the plugin or its
+    /// settings changed, or a new session opened) and publish it if sharing,
+    /// once the settings have rested for [`SETTLE`]. Switched off, it goes at once.
+    pub fn custom_rpc_refresh(&mut self) {
+        self.custom_rpc_built = if self.demo {
+            None
+        } else {
+            self.rencord
+                .enabled(rencord::plugins::custom_rpc::ID)
+                .and_then(|e| rencord::plugins::custom_rpc::activity(&e.settings, crate::app::now_ms()))
+        };
+        if self.custom_rpc_built.is_some() {
+            self.custom_rpc_due = Some(Instant::now() + SETTLE);
+            self.ctx.request_repaint_after(SETTLE);
+        } else {
+            self.custom_rpc_publish();
+        }
+    }
+
+    /// Put CustomRPC's activity in (or take it out of) your presence when what
+    /// should show changed. Games, Spotify and SoundCloud are left alone.
+    pub fn custom_rpc_publish(&mut self) {
+        self.custom_rpc_due = None;
+        let wanted = if self.sharing_activity() { self.custom_rpc_built.clone() } else { None };
+        if self.custom_rpc_sent == wanted {
+            return;
+        }
+        self.custom_rpc_sent = wanted.clone();
+        self.backend.send(Command::CustomActivity(wanted));
+    }
+
     /// A game's change held back by `sync_rpc_presence`'s limit goes out once it's due.
     pub fn rpc_tick(&mut self) {
+        if self.custom_rpc_due.is_some_and(|due| due <= Instant::now()) {
+            self.custom_rpc_publish();
+        }
         if self.rpc_due.is_some_and(|due| due <= Instant::now()) {
             self.sync_rpc_presence();
         }
@@ -1101,6 +1387,7 @@ impl RustCord {
     pub fn toggle_soundboard_mute(&mut self, user: Id) {
         if !self.voice_ui.prefs.local_soundboard_mutes.remove(&user.0) {
             self.voice_ui.prefs.local_soundboard_mutes.insert(user.0);
+            self.stop_user_soundboard(user);
         }
         self.voice_ui.changed();
     }
@@ -1112,6 +1399,20 @@ impl RustCord {
         }
         self.camera.set_hidden(&self.voice_ui.prefs.disabled_videos);
         self.voice_ui.changed();
+    }
+
+    /// Why Discord wouldn't let you into a voice channel. It doesn't answer
+    /// such a join at all: RustCord kept asking, and each try looked like
+    /// being thrown out of the call.
+    fn join_refused(&self, channel: Id) -> Option<&'static str> {
+        let ch = self.store.channels.get(&channel)?;
+        if ch.guild_id.is_some_and(|g| self.held_by_timeout(g).is_some()) {
+            return Some(crate::i18n::tr("You can not chat, reply, react, or join voice channels during timeout."));
+        }
+        if !self.store.can_connect(ch) {
+            return Some(crate::i18n::tr("You don’t have permission to join this Voice Channel."));
+        }
+        self.store.voice_full(ch).then(|| crate::i18n::tr("Sorry, this channel has the max number of people!"))
     }
 
     /// Join (or switch to) a voice channel. Clicking the channel you're
@@ -1151,6 +1452,10 @@ impl RustCord {
             self.open_call_view();
             return;
         }
+        if let Some(why) = self.join_refused(channel) {
+            self.toast(why, true);
+            return;
+        }
         if self.voice.is_some() {
             // Streams belong to the channel you're leaving.
             self.end_streams();
@@ -1169,6 +1474,8 @@ impl RustCord {
             server: None,
             started: false,
             connected: false,
+            encrypted: false,
+            secured: false,
             dropped: false,
             ping: None,
             speaking: HashSet::new(),
@@ -1407,6 +1714,11 @@ impl RustCord {
                     OwnState::In(c) => {
                         // Moved to another channel by someone: Discord's "moved" sound.
                         if v.channel != c {
+                            // A Stage's connection may lack end-to-end encryption, which
+                            // the new channel needs: it gets one of its own.
+                            if v.connected && !v.encrypted {
+                                v.connected = false;
+                            }
                             moved = v.connected_at.is_some();
                             v.channel = c;
                             v.speaking.clear();
@@ -1451,6 +1763,7 @@ impl RustCord {
 
     fn maybe_start_call(&mut self) {
         let Some(user) = self.store.me_id() else { return };
+        let stage = self.voice.as_ref().is_some_and(|v| self.is_stage(v.channel));
         let Some(v) = self.voice.as_mut() else { return };
         if v.started {
             return;
@@ -1467,9 +1780,11 @@ impl RustCord {
         v.joined_at = Instant::now();
         // A new generation: the call it replaces (voice server move) ends quietly.
         v.gen = next_gen();
+        // (Not only once it says it is encrypted: a move to a Stage may come first.)
+        v.secured |= !stage;
         let server = v.guild.unwrap_or(v.channel);
         log::info!("voice: connecting to {} (call {}, {} ms after the join)", endpoint_name(&endpoint), v.gen, v.joined_at.elapsed().as_millis());
-        self.backend.send(Command::VoiceConnect { gen: v.gen, user, session_id, token, endpoint, server, channel: v.channel });
+        self.backend.send(Command::VoiceConnect { gen: v.gen, user, session_id, token, endpoint, server, channel: v.channel, stage, encrypted_before: v.secured });
     }
 
     /// The call dropped (or never came up): rejoin automatically, waiting a little longer
@@ -1598,9 +1913,11 @@ impl RustCord {
             return;
         }
         match e {
-            voice::VoiceEvent::Connected => {
+            voice::VoiceEvent::Connected { encrypted } => {
                 log::info!("voice: connected (call {gen}) {} ms after the join", v.joined_at.elapsed().as_millis());
                 v.connected = true;
+                v.encrypted = encrypted;
+                v.secured |= encrypted;
                 let first = v.connected_at.is_none();
                 v.connected_at.get_or_insert_with(Instant::now);
                 v.up_since = Some(Instant::now());
@@ -1631,6 +1948,7 @@ impl RustCord {
                 log::info!("voice: {phase} (call {gen}, {} ms after the join)", v.joined_at.elapsed().as_millis());
                 v.phase = phase;
             }
+            voice::VoiceEvent::NoSound => self.toast(crate::i18n::tr("This call has no sound: your speakers couldn't be opened"), true),
             // Others coming and going, once you're in (the roster at join time is silent).
             // (Discord stays quiet in channels of more than 25 people.)
             voice::VoiceEvent::UserJoined(_) | voice::VoiceEvent::UserLeft(_) if v.connected => {
@@ -1876,7 +2194,7 @@ impl RustCord {
         let Some(v) = self.voice.as_ref() else { return };
         let pings: Vec<(Instant, u32)> = v.pings.iter().copied().collect();
         let server = v.server.as_ref().map(|(_, e)| endpoint_name(e)).filter(|s| !s.is_empty());
-        let (connected, last) = (v.connected, v.ping);
+        let (connected, encrypted, last) = (v.connected, v.encrypted, v.ping);
         let average = (!pings.is_empty()).then(|| pings.iter().map(|(_, ms)| u64::from(*ms)).sum::<u64>() / pings.len() as u64);
         let area = egui::Area::new(egui::Id::new("voice_stats"))
             .order(Order::Foreground)
@@ -1912,7 +2230,9 @@ impl RustCord {
                         let y = ui.cursor().top();
                         ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0_f32, t.border_subtle));
                         ui.add_space(8.0);
-                        let (glyph_color, title, sub) = if connected {
+                        let (glyph_color, title, sub) = if connected && !encrypted {
+                            (t.text_muted, crate::i18n::tr("Voice Connected"), crate::i18n::tr(STAGE_NOT_ENCRYPTED))
+                        } else if connected {
                             (VOICE_GREEN, crate::i18n::tr("Secure Connection"), crate::i18n::tr("End-to-end encrypted (DAVE): only people in the call can hear it."))
                         } else {
                             (t.text_muted, crate::i18n::tr("Securing connection…"), crate::i18n::tr("Setting up end-to-end encryption (DAVE)."))
@@ -2083,6 +2403,8 @@ mod tests {
         assert!(permanent_failure("Required DAVE version 1 encryption was not negotiated"));
         assert!(permanent_failure("Discord requested a voice encryption downgrade; call stopped"));
         assert!(permanent_failure("Discord voice authentication failed; the voice token is invalid (4004)"));
+        // (A Stage that turned encryption on: joining again negotiates it.)
+        assert!(!permanent_failure("Discord turned on end-to-end encryption for this Stage; rejoin the call"));
         assert!(!permanent_failure("Voice connection timed out"));
         assert!(!permanent_failure("Discord voice session timed out; rejoin the call (4009)"));
         assert!(!permanent_failure("Discord voice connection closed; rejoin the call"));

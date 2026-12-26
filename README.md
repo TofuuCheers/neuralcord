@@ -8,7 +8,7 @@ Download **NeuralCord-Setup.exe** from [Releases](../../releases/latest), run th
 ## Update
 Open Settings > Updates and choose **Check for updates**. When a signed NeuralCord release is available, choose **Update and reopen**. Older clients can also use the installer from Releases. To use a different feed, set NEURALCORD_RELEASE_FEED.
 
-NeuralCord 0.4.51.0 incorporates RustCord v0.4.51. New upstream versions are merged, tested and published as NeuralCord releases before they reach the app.
+This local NeuralCord 0.4.59.0 source incorporates RustCord v0.4.59. The update panel checks the stable RustCord release and verifies signed NeuralCord packages. New upstream versions are merged, tested and published as NeuralCord releases before they reach the app.
 
 ## Build on Windows
 

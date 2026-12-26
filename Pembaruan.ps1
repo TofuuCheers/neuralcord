@@ -1,4 +1,4 @@
-param([ValidateSet('Check','Install')][string]$Mode='Check', [version]$Current, [int]$OwnerId)
+﻿param([ValidateSet('Check','Install')][string]$Mode='Check', [version]$Current, [int]$OwnerId)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -26,15 +26,72 @@ try {
     }
     $staging=Join-Path ([IO.Path]::GetTempPath()) ('NeuralCord-update-'+[guid]::NewGuid())
     [void][IO.Directory]::CreateDirectory($staging)
-    $manifest=Join-Path $staging 'release.json'
-    Get-ReleaseFile 'release.json' $manifest
-    $r=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
-    if ($r.version -notmatch '^\d+\.\d+\.\d+\.\d+$' -or $r.sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Format rilis tidak valid.' }
-    $payload=[Text.Encoding]::UTF8.GetBytes("AMBACROD $($r.version) $($r.sha256)")
-    $rsa=[Security.Cryptography.RSA]::Create()
-    $rsa.FromXmlString([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'release-public.xml')))
-    if (!$rsa.VerifyData($payload,[Convert]::FromBase64String($r.signature),'SHA256',[Security.Cryptography.RSASignaturePadding]::Pkcs1)) {throw 'Tanda tangan rilis tidak valid.'}
-    if ([version]$r.version -le $Current) { Write-Output "Paket NeuralCord $Current sudah yang terbaru."; exit 0 }
+    $officialFeed=$feed
+    $sources=@([pscustomobject]@{Path=$officialFeed;Key=(Join-Path $PSScriptRoot 'release-public.xml');Label='NeuralCord'})
+    $localFeed=Join-Path $env:LOCALAPPDATA 'NeuralCord Release Builder\Rilis'
+    $localKey=Join-Path $PSScriptRoot 'local-release-public.xml'
+    if ((Test-Path -LiteralPath $localKey) -and (Test-Path -LiteralPath (Join-Path $localFeed 'release.json'))) {
+        $sources += [pscustomobject]@{Path=$localFeed;Key=$localKey;Label='lokal'}
+    }
+    $selected=$null
+    foreach ($source in $sources) {
+        try {
+            $feed=$source.Path
+            $remote=$feed -match '^https://'
+            $manifest=Join-Path $staging 'release.json'
+            Get-ReleaseFile 'release.json' $manifest
+            $candidate=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+            if ($candidate.version -notmatch '^\d+\.\d+\.\d+\.\d+$' -or $candidate.sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Format rilis tidak valid.' }
+            $payload=[Text.Encoding]::UTF8.GetBytes("AMBACROD $($candidate.version) $($candidate.sha256)")
+            $rsa=[Security.Cryptography.RSA]::Create()
+            try {
+                $rsa.FromXmlString([IO.File]::ReadAllText($source.Key))
+                if (!$rsa.VerifyData($payload,[Convert]::FromBase64String($candidate.signature),'SHA256',[Security.Cryptography.RSASignaturePadding]::Pkcs1)) {throw 'Tanda tangan tidak valid.'}
+            } finally { $rsa.Dispose() }
+            if (!$selected -or [version]$candidate.version -gt [version]$r.version) {
+                $selected=$source
+                $r=$candidate
+            }
+        } catch { Write-Output "Rilis $($source.Label) tidak dapat diverifikasi. $($_.Exception.Message)" }
+    }
+    if (!$selected) { throw 'Tidak ada sumber pembaruan yang berhasil diverifikasi.' }
+    $feed=$selected.Path
+    $remote=$feed -match '^https://'
+    $builder=Join-Path $env:LOCALAPPDATA 'NeuralCord Release Builder\Build-Upstream.ps1'
+    $canBuild=(!$env:NEURALCORD_FINISH_LOCAL_BUILD) -and (Test-Path -LiteralPath $localKey) -and (Test-Path -LiteralPath $builder)
+    $buildVersion=$null
+    if ($Mode -eq 'Check' -or $canBuild) {
+        $integrated = [version]::new($Current.Major,$Current.Minor,$Current.Build)
+        try {
+            $upstream = Invoke-RestMethod -Uri 'https://api.github.com/repos/VRonGitHub/RustCord/releases/latest' -UseBasicParsing -TimeoutSec 12 -Headers @{'User-Agent'='NeuralCord-Updater'}
+            if ($upstream.tag_name -notmatch '^v?(\d+\.\d+\.\d+)$') { throw 'Tag RustCord tidak dikenali.' }
+            $latestRust = [version]$Matches[1]
+            Write-Output "RustCord terbaru $latestRust. NeuralCord terpasang $Current."
+            $package = [version]$r.version
+            $packagedRust = [version]::new($package.Major,$package.Minor,$package.Build)
+            if ($latestRust -gt $integrated -and $latestRust -gt $packagedRust) {
+                if ($canBuild) {
+                    $buildVersion=$latestRust.ToString()
+                    Write-Output "Perbarui & buka lagi untuk membangun NeuralCord berbasis RustCord $latestRust di PC ini."
+                } else { Write-Output "Paket NeuralCord berbasis RustCord $latestRust belum terbit." }
+            }
+        } catch {
+            Write-Output 'Versi RustCord belum bisa diperiksa. Pemeriksaan paket NeuralCord tetap berjalan.'
+        }
+    }
+    if ($buildVersion) {
+        if ($Mode -eq 'Check') {exit 10}
+        & $builder -UpstreamVersion $buildVersion
+        # Re-read the published manifest and verify both signatures as usual.
+        $ps=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        if (!(Test-Path -LiteralPath (Join-Path $localFeed 'release.json'))) {throw 'Manifest hasil build belum tersedia.'}
+        $built=Get-Content -LiteralPath (Join-Path $localFeed 'release.json') -Raw | ConvertFrom-Json
+        if ([version]$built.version -lt [version]($buildVersion+'.0')) { throw 'Versi hasil build berbeda.' }
+        $env:NEURALCORD_FINISH_LOCAL_BUILD='1'
+        & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $PSCommandPath Install $Current $OwnerId
+        exit $LASTEXITCODE
+    }
+    if ([version]$r.version -le $Current) { Write-Output "Belum ada paket NeuralCord baru untuk dipasang."; exit 0 }
     if ($Mode -eq 'Check') { Write-Output "Versi $($r.version) tersedia."; exit 10 }
     $setup=Join-Path $staging 'NeuralCord-Setup.exe'
     Get-ReleaseFile 'NeuralCord-Setup.exe' $setup
